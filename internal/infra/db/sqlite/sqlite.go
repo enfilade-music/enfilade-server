@@ -13,12 +13,14 @@ import (
 
 	_ "modernc.org/sqlite"
 
+	"github.com/enfilade-music/enfilade-server/internal/infra/cache"
 	"github.com/enfilade-music/enfilade-server/internal/infra/db/migrations"
 )
 
 // DB wraps a SQLite *sql.DB configured for WAL mode and safe concurrent reads.
 type DB struct {
-	SQL *sql.DB
+	SQL          *sql.DB
+	artworkCache *cache.ArtworkCache
 }
 
 // Open opens (or creates) a SQLite database at path with WAL, foreign keys,

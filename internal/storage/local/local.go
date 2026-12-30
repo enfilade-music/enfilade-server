@@ -290,10 +290,14 @@ func detectContentType(name string, isDir bool) string {
 		return "audio/opus"
 	case ".m4a":
 		return "audio/mp4"
+	case ".aac":
+		return "audio/aac"
 	case ".mp3":
 		return "audio/mpeg"
 	case ".ogg":
 		return "audio/ogg"
+	case ".wav":
+		return "audio/wav"
 	default:
 		if ct := mime.TypeByExtension(ext); ct != "" {
 			return ct

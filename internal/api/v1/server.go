@@ -6,8 +6,10 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/enfilade-music/enfilade-server/internal/app"
 	"github.com/enfilade-music/enfilade-server/internal/domain"
 	"github.com/enfilade-music/enfilade-server/internal/infra/auth"
+	"github.com/enfilade-music/enfilade-server/internal/infra/cache"
 	"github.com/enfilade-music/enfilade-server/internal/port"
 )
 
@@ -17,24 +19,38 @@ const requestIDKey ctxKey = "request_id"
 
 // ServerOptions configures the v1 HTTP handler.
 type ServerOptions struct {
-	Version   string
-	Logger    *slog.Logger
-	Readiness port.ReadinessChecker
-	AuthStore port.AuthStore
-	Hasher    port.PasswordHasher
-	Limiter   *auth.RateLimiter
+	Version      string
+	Logger       *slog.Logger
+	Readiness    port.ReadinessChecker
+	AuthStore    port.AuthStore
+	Hasher       port.PasswordHasher
+	Limiter      *auth.RateLimiter
+	CatalogStore port.CatalogStore
+	Scanner      *app.Scanner
+	ArtworkCache *cache.ArtworkCache
 }
 
-// NewHandler builds the Milestone 1 HTTP router with middleware.
+// NewHandler builds the HTTP router with middleware.
 func NewHandler(opts ServerOptions) http.Handler {
 	mux := http.NewServeMux()
 
+	var authMiddleware func(http.Handler) http.Handler
 	if opts.AuthStore != nil && opts.Hasher != nil {
 		limiter := opts.Limiter
 		if limiter == nil {
 			limiter = auth.NewRateLimiter(10, time.Minute)
 		}
-		(&authHandler{store: opts.AuthStore, hasher: opts.Hasher, limiter: limiter}).register(mux)
+		ah := &authHandler{store: opts.AuthStore, hasher: opts.Hasher, limiter: limiter}
+		ah.register(mux)
+		authMiddleware = ah.requireAuth
+	}
+
+	if opts.CatalogStore != nil && authMiddleware != nil {
+		(&catalogHandler{
+			store:        opts.CatalogStore,
+			scanner:      opts.Scanner,
+			artworkCache: opts.ArtworkCache,
+		}).register(mux, authMiddleware)
 	}
 
 	mux.HandleFunc("GET /health/live", func(w http.ResponseWriter, _ *http.Request) {

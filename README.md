@@ -6,15 +6,22 @@ The self-hosted backend server for **enfilade**, built as a modular monolith in 
 
 Apache-2.0 — see [LICENSE](LICENSE).
 
-## Milestone 1 Scope (Implemented)
+## Milestone 1 & 2 Scope (Implemented)
 - Configuration loading & validation (environment variables)
 - Structured logging (`log/slog`) with secret/token redaction
-- SQLite database (WAL mode, foreign keys, busy timeout) via pure-Go `modernc.org/sqlite`
-- Embedded, forward-only versioned SQL migrations (`0001_initial.sql`)
+- SQLite database (WAL mode, foreign keys, busy timeout, FTS5) via pure-Go `modernc.org/sqlite`
+- Embedded, forward-only versioned SQL migrations (`0001_initial.sql`, `0002_auth_sessions.sql`, `0003_catalog_fts.sql`)
 - HTTP server with graceful shutdown, `X-Request-Id`, and RFC 9457 Problem Details
-- Endpoints: `GET /health/live`, `GET /health/ready`, `GET /api/v1/server/info`, `POST /api/v1/auth/login`, `POST /api/v1/auth/refresh`, `POST /api/v1/auth/logout`, `GET /api/v1/devices`, `DELETE /api/v1/devices/{id}`
 - Auth: Argon2id password hashing, CSPRNG opaque access/refresh tokens stored SHA-256 hashed, refresh rotation, device revocation, auth rate limiting
-- `StorageProvider` port interface + `local` filesystem adapter + shared contract test suite
+- Storage: `StorageProvider` port interface + `local` filesystem adapter + shared contract test suite
+- Library indexing (Milestone 2): `ffprobe`/`ffmpeg` metadata & cover art extraction (`.flac`, `.mp3`, `.m4a` AAC-LC & ALAC incl. iTunes tags, raw `.aac`, `.ogg`, `.opus`, `.wav`), explicit `.m4p` DRM reporting, sidecar artwork caching, manual track overrides surviving rescans, FTS5 search, paginated catalog API
+- Endpoints:
+  - `GET /health/live`, `GET /health/ready`, `GET /api/v1/server/info`
+  - `POST /api/v1/auth/login`, `POST /api/v1/auth/refresh`, `POST /api/v1/auth/logout`
+  - `GET /api/v1/devices`, `DELETE /api/v1/devices/{id}`
+  - `GET/POST /api/v1/storage-locations`, `GET /api/v1/storage-locations/{id}`, `POST /api/v1/storage-locations/{id}/scan`
+  - `GET /api/v1/artists`, `GET /api/v1/albums`, `GET /api/v1/albums/{id}`, `GET /api/v1/tracks`, `GET /api/v1/tracks/{id}`, `PATCH /api/v1/tracks/{id}/overrides`
+  - `GET /api/v1/search?q=...`, `GET /api/v1/artwork/{id}`, `GET /api/v1/jobs`, `GET /api/v1/jobs/{id}`
 
 ## Development
 

@@ -11,11 +11,16 @@ import (
 	"time"
 
 	v1 "github.com/enfilade-music/enfilade-server/internal/api/v1"
+	"github.com/enfilade-music/enfilade-server/internal/app"
 	"github.com/enfilade-music/enfilade-server/internal/domain"
 	"github.com/enfilade-music/enfilade-server/internal/infra/auth"
+	"github.com/enfilade-music/enfilade-server/internal/infra/cache"
 	"github.com/enfilade-music/enfilade-server/internal/infra/config"
 	"github.com/enfilade-music/enfilade-server/internal/infra/db/sqlite"
 	"github.com/enfilade-music/enfilade-server/internal/infra/logging"
+	"github.com/enfilade-music/enfilade-server/internal/metadata/ffprobe"
+	"github.com/enfilade-music/enfilade-server/internal/port"
+	"github.com/enfilade-music/enfilade-server/internal/storage/local"
 )
 
 func main() {
@@ -87,14 +92,31 @@ func run() error {
 		}
 	}
 
+	artCache, err := cache.NewArtworkCache(cfg.CacheDir)
+	if err != nil {
+		return err
+	}
+	db.AttachArtworkCache(artCache)
+
+	scanner := &app.Scanner{
+		Store:     db,
+		Extractor: ffprobe.New(),
+		OpenLocal: func(root string) (port.StorageProvider, error) {
+			return local.New(root)
+		},
+	}
+
 	srv := &http.Server{
 		Addr: cfg.ListenAddr,
 		Handler: v1.NewHandler(v1.ServerOptions{
-			Version:   cfg.Version,
-			Logger:    logger,
-			Readiness: db,
-			AuthStore: db,
-			Hasher:    hasher,
+			Version:      cfg.Version,
+			Logger:       logger,
+			Readiness:    db,
+			AuthStore:    db,
+			Hasher:       hasher,
+			CatalogStore: db,
+			Scanner:      scanner,
+			ArtworkCache: artCache,
 		}),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
