@@ -372,7 +372,7 @@ func (d *DB) ListArtists(ctx context.Context, cursor string, limit int) (port.Pa
 	limit = clampLimit(limit)
 	rows, err := d.SQL.QueryContext(ctx,
 		`SELECT id, name, sort_name, created_at, updated_at
-		 FROM artists WHERE (? = '' OR id > ?) ORDER BY sort_name ASC, id ASC LIMIT ?`,
+		 FROM artists WHERE (? = '' OR id > ?) ORDER BY id ASC LIMIT ?`,
 		cursor, cursor, limit+1)
 	if err != nil {
 		return port.Page[domain.Artist]{}, err
@@ -403,7 +403,7 @@ func (d *DB) ListAlbums(ctx context.Context, cursor string, limit int) (port.Pag
 		 FROM albums al
 		 LEFT JOIN artists ar ON ar.id = al.album_artist_id
 		 WHERE (? = '' OR al.id > ?)
-		 ORDER BY al.sort_title ASC, al.id ASC LIMIT ?`,
+		 ORDER BY al.id ASC LIMIT ?`,
 		cursor, cursor, limit+1)
 	if err != nil {
 		return port.Page[domain.Album]{}, err
