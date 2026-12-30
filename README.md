@@ -15,6 +15,7 @@ Apache-2.0 — see [LICENSE](LICENSE).
 - Auth: Argon2id password hashing, CSPRNG opaque access/refresh tokens stored SHA-256 hashed, refresh rotation, device revocation, auth rate limiting
 - Storage: `StorageProvider` port interface + `local` filesystem adapter + shared contract test suite
 - Library indexing (Milestone 2): `ffprobe`/`ffmpeg` metadata & cover art extraction (`.flac`, `.mp3`, `.m4a` AAC-LC & ALAC incl. iTunes tags, raw `.aac`, `.ogg`, `.opus`, `.wav`), explicit `.m4p` DRM reporting, sidecar artwork caching, manual track overrides surviving rescans, FTS5 search, paginated catalog API
+- Playback & Playlists (Milestone 3): direct streaming with RFC 9110 HTTP `Range` (`206`/`416`), short-lived signed single-track stream tokens (`?st=`), optional cancellable `ffmpeg` transcoding (`opus`/`aac`/`mp3`/`flac`), playlists CRUD & reorder, playback history events
 - Endpoints:
   - `GET /health/live`, `GET /health/ready`, `GET /api/v1/server/info`
   - `POST /api/v1/auth/login`, `POST /api/v1/auth/refresh`, `POST /api/v1/auth/logout`
@@ -22,6 +23,9 @@ Apache-2.0 — see [LICENSE](LICENSE).
   - `GET/POST /api/v1/storage-locations`, `GET /api/v1/storage-locations/{id}`, `POST /api/v1/storage-locations/{id}/scan`
   - `GET /api/v1/artists`, `GET /api/v1/albums`, `GET /api/v1/albums/{id}`, `GET /api/v1/tracks`, `GET /api/v1/tracks/{id}`, `PATCH /api/v1/tracks/{id}/overrides`
   - `GET /api/v1/search?q=...`, `GET /api/v1/artwork/{id}`, `GET /api/v1/jobs`, `GET /api/v1/jobs/{id}`
+  - `GET /api/v1/tracks/{id}/stream-info`, `POST /api/v1/tracks/{id}/stream-token`, `GET /api/v1/tracks/{id}/stream`
+  - `GET/POST /api/v1/playlists`, `GET/PATCH/DELETE /api/v1/playlists/{id}`, `PUT /api/v1/playlists/{id}/items`
+  - `POST /api/v1/playback/events`, `GET /api/v1/playback/history`
 
 ## Development
 

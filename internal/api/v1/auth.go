@@ -335,6 +335,10 @@ func bearerToken(header string) (string, bool) {
 	return strings.TrimSpace(parts[1]), true
 }
 
+func hashBearer(plaintext string) string {
+	return auth.HashToken(plaintext)
+}
+
 func clientIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {

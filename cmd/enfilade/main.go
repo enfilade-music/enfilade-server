@@ -19,6 +19,7 @@ import (
 	"github.com/enfilade-music/enfilade-server/internal/infra/db/sqlite"
 	"github.com/enfilade-music/enfilade-server/internal/infra/logging"
 	"github.com/enfilade-music/enfilade-server/internal/metadata/ffprobe"
+	"github.com/enfilade-music/enfilade-server/internal/playback"
 	"github.com/enfilade-music/enfilade-server/internal/port"
 	"github.com/enfilade-music/enfilade-server/internal/storage/local"
 )
@@ -98,25 +99,36 @@ func run() error {
 	}
 	db.AttachArtworkCache(artCache)
 
+	openLocal := func(root string) (port.StorageProvider, error) {
+		return local.New(root)
+	}
 	scanner := &app.Scanner{
 		Store:     db,
 		Extractor: ffprobe.New(),
-		OpenLocal: func(root string) (port.StorageProvider, error) {
-			return local.New(root)
-		},
+		OpenLocal: openLocal,
 	}
+
+	signer, err := playback.NewStreamTokenSigner(nil)
+	if err != nil {
+		return err
+	}
+	transcoder := playback.NewFFmpegTranscoder(2)
 
 	srv := &http.Server{
 		Addr: cfg.ListenAddr,
 		Handler: v1.NewHandler(v1.ServerOptions{
-			Version:      cfg.Version,
-			Logger:       logger,
-			Readiness:    db,
-			AuthStore:    db,
-			Hasher:       hasher,
-			CatalogStore: db,
-			Scanner:      scanner,
-			ArtworkCache: artCache,
+			Version:       cfg.Version,
+			Logger:        logger,
+			Readiness:     db,
+			AuthStore:     db,
+			Hasher:        hasher,
+			CatalogStore:  db,
+			Scanner:       scanner,
+			ArtworkCache:  artCache,
+			PlaybackStore: db,
+			StreamSigner:  signer,
+			Transcoder:    transcoder,
+			OpenLocal:     openLocal,
 		}),
 		ReadHeaderTimeout: 5 * time.Second,
 	}

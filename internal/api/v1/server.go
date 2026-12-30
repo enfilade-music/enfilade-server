@@ -10,6 +10,7 @@ import (
 	"github.com/enfilade-music/enfilade-server/internal/domain"
 	"github.com/enfilade-music/enfilade-server/internal/infra/auth"
 	"github.com/enfilade-music/enfilade-server/internal/infra/cache"
+	"github.com/enfilade-music/enfilade-server/internal/playback"
 	"github.com/enfilade-music/enfilade-server/internal/port"
 )
 
@@ -19,15 +20,19 @@ const requestIDKey ctxKey = "request_id"
 
 // ServerOptions configures the v1 HTTP handler.
 type ServerOptions struct {
-	Version      string
-	Logger       *slog.Logger
-	Readiness    port.ReadinessChecker
-	AuthStore    port.AuthStore
-	Hasher       port.PasswordHasher
-	Limiter      *auth.RateLimiter
-	CatalogStore port.CatalogStore
-	Scanner      *app.Scanner
-	ArtworkCache *cache.ArtworkCache
+	Version       string
+	Logger        *slog.Logger
+	Readiness     port.ReadinessChecker
+	AuthStore     port.AuthStore
+	Hasher        port.PasswordHasher
+	Limiter       *auth.RateLimiter
+	CatalogStore  port.CatalogStore
+	Scanner       *app.Scanner
+	ArtworkCache  *cache.ArtworkCache
+	PlaybackStore port.PlaybackStore
+	StreamSigner  *playback.StreamTokenSigner
+	Transcoder    port.Transcoder
+	OpenLocal     func(root string) (port.StorageProvider, error)
 }
 
 // NewHandler builds the HTTP router with middleware.
@@ -50,6 +55,17 @@ func NewHandler(opts ServerOptions) http.Handler {
 			store:        opts.CatalogStore,
 			scanner:      opts.Scanner,
 			artworkCache: opts.ArtworkCache,
+		}).register(mux, authMiddleware)
+	}
+
+	if opts.CatalogStore != nil && opts.PlaybackStore != nil && authMiddleware != nil {
+		(&playbackHandler{
+			catalog:    opts.CatalogStore,
+			store:      opts.PlaybackStore,
+			authStore:  opts.AuthStore,
+			signer:     opts.StreamSigner,
+			transcoder: opts.Transcoder,
+			openLocal:  opts.OpenLocal,
 		}).register(mux, authMiddleware)
 	}
 
@@ -83,7 +99,7 @@ func NewHandler(opts ServerOptions) http.Handler {
 			"version":      opts.Version,
 			"api_versions": []string{"v1"},
 			"features": map[string]bool{
-				"transcoding": false,
+				"transcoding": opts.Transcoder != nil,
 				"subsonic":    false,
 			},
 		})
