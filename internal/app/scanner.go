@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -42,19 +43,22 @@ var sidecarArtworkNames = map[string]struct{}{
 	"folder.png": {},
 }
 
-// LocalPathResolver resolves a storage object key to a local filesystem path
-// when scanning a local storage location directly.
-type LocalPathResolver func(root, key string) string
-
-// Scanner coordinates storage listing, metadata extraction, and catalog persistence.
+// Scanner coordinates storage listing, metadata extraction, and catalog persistence
+// across local, WebDAV, and S3-compatible providers.
 type Scanner struct {
-	Store     port.CatalogStore
-	Extractor port.MetadataExtractor
-	OpenLocal func(root string) (port.StorageProvider, error)
+	Store        port.CatalogStore
+	Extractor    port.MetadataExtractor
+	OpenLocal    func(root string) (port.StorageProvider, error)
+	OpenProvider func(loc domain.StorageLocation) (port.StorageProvider, error)
 }
 
-// ScanLocalStorage runs a full incremental scan for a configured storage location.
+// ScanLocalStorage delegates to ScanStorage for backward compatibility.
 func (s *Scanner) ScanLocalStorage(ctx context.Context, loc domain.StorageLocation) (domain.ScanJob, error) {
+	return s.ScanStorage(ctx, loc)
+}
+
+// ScanStorage runs an incremental scan for any supported StorageLocation.
+func (s *Scanner) ScanStorage(ctx context.Context, loc domain.StorageLocation) (domain.ScanJob, error) {
 	now := time.Now().UTC()
 	jobID, err := domain.NewID()
 	if err != nil {
@@ -80,15 +84,24 @@ func (s *Scanner) ScanLocalStorage(ctx context.Context, loc domain.StorageLocati
 		return job, scanErr
 	}
 
-	if loc.ProviderType != "local" {
-		return fail(fmt.Errorf("%w: unsupported provider type %q in M2", domain.ErrValidation, loc.ProviderType))
-	}
-	var cfg domain.LocalStorageConfig
-	if err := json.Unmarshal([]byte(loc.ConfigJSON), &cfg); err != nil || strings.TrimSpace(cfg.Path) == "" {
-		return fail(fmt.Errorf("%w: invalid local storage config", domain.ErrValidation))
+	var localRoot string
+	if loc.ProviderType == "local" {
+		var cfg domain.LocalStorageConfig
+		if err := json.Unmarshal([]byte(loc.ConfigJSON), &cfg); err != nil || strings.TrimSpace(cfg.Path) == "" {
+			return fail(fmt.Errorf("%w: invalid local storage config", domain.ErrValidation))
+		}
+		localRoot = cfg.Path
 	}
 
-	provider, err := s.OpenLocal(cfg.Path)
+	var provider port.StorageProvider
+	switch {
+	case s.OpenProvider != nil:
+		provider, err = s.OpenProvider(loc)
+	case loc.ProviderType == "local" && s.OpenLocal != nil:
+		provider, err = s.OpenLocal(localRoot)
+	default:
+		err = fmt.Errorf("%w: no provider opener configured for %q", domain.ErrValidation, loc.ProviderType)
+	}
 	if err != nil {
 		return fail(err)
 	}
@@ -98,7 +111,6 @@ func (s *Scanner) ScanLocalStorage(ctx context.Context, loc domain.StorageLocati
 		return fail(err)
 	}
 
-	// Collect all objects via paginated listing.
 	var objects []port.ObjectMeta
 	cursor := ""
 	for {
@@ -113,7 +125,6 @@ func (s *Scanner) ScanLocalStorage(ctx context.Context, loc domain.StorageLocati
 		cursor = res.NextCursor
 	}
 
-	// Track sidecar artwork files per directory.
 	sidecars := make(map[string]string)
 	for _, obj := range objects {
 		if obj.IsDir {
@@ -151,16 +162,32 @@ func (s *Scanner) ScanLocalStorage(ctx context.Context, loc domain.StorageLocati
 		seenKeys[obj.Key] = struct{}{}
 		job.FilesScanned++
 
-		// Incremental skip if unchanged size and mtime.
 		existing, err := s.Store.GetMusicFileByKey(ctx, loc.ID, obj.Key)
 		if err == nil && existing.Status == "active" && existing.SizeBytes == obj.Size && !obj.ModTime.IsZero() && existing.ModTime.Equal(obj.ModTime) {
 			job.FilesSkipped++
 			continue
 		}
 
-		fullPath := filepath.Join(cfg.Path, filepath.FromSlash(obj.Key))
-		meta, err := s.Extractor.Extract(ctx, fullPath)
+		probePath := ""
+		cleanup := func() {}
+		if localRoot != "" {
+			probePath = filepath.Join(localRoot, filepath.FromSlash(obj.Key))
+		} else {
+			tmpPath, tmpCleanup, terr := downloadToTemp(ctx, provider, obj.Key, ext)
+			if terr != nil {
+				job.UnsupportedFiles = append(job.UnsupportedFiles, domain.UnsupportedFile{
+					ObjectKey: obj.Key,
+					Reason:    fmt.Sprintf("remote read failed: %v", terr),
+				})
+				continue
+			}
+			probePath = tmpPath
+			cleanup = tmpCleanup
+		}
+
+		meta, err := s.Extractor.Extract(ctx, probePath)
 		if err != nil {
+			cleanup()
 			job.UnsupportedFiles = append(job.UnsupportedFiles, domain.UnsupportedFile{
 				ObjectKey: obj.Key,
 				Reason:    fmt.Sprintf("metadata extraction failed: %v", err),
@@ -171,12 +198,14 @@ func (s *Scanner) ScanLocalStorage(ctx context.Context, loc domain.StorageLocati
 		var coverData []byte
 		var coverMime, coverSource string
 		if meta.HasCoverArt {
-			if data, mime, cerr := s.Extractor.ExtractCoverArt(ctx, fullPath); cerr == nil && len(data) > 0 {
+			if data, mime, cerr := s.Extractor.ExtractCoverArt(ctx, probePath); cerr == nil && len(data) > 0 {
 				coverData = data
 				coverMime = mime
 				coverSource = "embedded"
 			}
 		}
+		cleanup()
+
 		if len(coverData) == 0 {
 			dir := filepath.ToSlash(filepath.Dir(obj.Key))
 			if artKey, ok := sidecars[dir]; ok {
@@ -229,4 +258,31 @@ func (s *Scanner) ScanLocalStorage(ctx context.Context, loc domain.StorageLocati
 	_ = s.Store.UpdateScanJob(ctx, job)
 	_ = s.Store.UpdateStorageHealth(ctx, loc.ID, "healthy", "", &fin)
 	return job, nil
+}
+
+func downloadToTemp(ctx context.Context, provider port.StorageProvider, key, ext string) (string, func(), error) {
+	h, err := provider.Open(ctx, key, nil)
+	if err != nil {
+		return "", nil, err
+	}
+	defer func() { _ = h.Body.Close() }()
+
+	tmp, err := os.CreateTemp("", "enfilade-probe-*"+ext)
+	if err != nil {
+		return "", nil, err
+	}
+	name := tmp.Name()
+	cleanup := func() { _ = os.Remove(name) }
+
+	// Cap temporary probe file at 512 MiB to protect disk on huge unexpected blobs.
+	if _, err := io.Copy(tmp, io.LimitReader(h.Body, 512<<20)); err != nil {
+		_ = tmp.Close()
+		cleanup()
+		return "", nil, err
+	}
+	if err := tmp.Close(); err != nil {
+		cleanup()
+		return "", nil, err
+	}
+	return name, cleanup, nil
 }

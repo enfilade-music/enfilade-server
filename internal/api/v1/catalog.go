@@ -11,6 +11,7 @@ import (
 	"github.com/enfilade-music/enfilade-server/internal/app"
 	"github.com/enfilade-music/enfilade-server/internal/domain"
 	"github.com/enfilade-music/enfilade-server/internal/infra/cache"
+	"github.com/enfilade-music/enfilade-server/internal/infra/crypto"
 	"github.com/enfilade-music/enfilade-server/internal/port"
 )
 
@@ -18,12 +19,15 @@ type catalogHandler struct {
 	store        port.CatalogStore
 	scanner      *app.Scanner
 	artworkCache *cache.ArtworkCache
+	secretBox    *crypto.Box
+	openProvider func(loc domain.StorageLocation) (port.StorageProvider, error)
 }
 
 func (c *catalogHandler) register(mux *http.ServeMux, wrap func(http.Handler) http.Handler) {
 	mux.Handle("GET /api/v1/storage-locations", wrap(http.HandlerFunc(c.listStorageLocations)))
 	mux.Handle("POST /api/v1/storage-locations", wrap(http.HandlerFunc(c.createStorageLocation)))
 	mux.Handle("GET /api/v1/storage-locations/{id}", wrap(http.HandlerFunc(c.getStorageLocation)))
+	mux.Handle("POST /api/v1/storage-locations/{id}/test", wrap(http.HandlerFunc(c.testStorageLocation)))
 	mux.Handle("POST /api/v1/storage-locations/{id}/scan", wrap(http.HandlerFunc(c.scanStorageLocation)))
 
 	mux.Handle("GET /api/v1/artists", wrap(http.HandlerFunc(c.listArtists)))
@@ -54,7 +58,19 @@ func (c *catalogHandler) listStorageLocations(w http.ResponseWriter, r *http.Req
 type createStorageRequest struct {
 	Name         string `json:"name"`
 	ProviderType string `json:"provider_type"`
-	Path         string `json:"path"`
+	// local
+	Path string `json:"path"`
+	// webdav
+	BaseURL  string `json:"base_url"`
+	Username string `json:"username"`
+	Password string `json:"password"`
+	// s3
+	Endpoint  string `json:"endpoint"`
+	Bucket    string `json:"bucket"`
+	Region    string `json:"region"`
+	AccessKey string `json:"access_key"`
+	SecretKey string `json:"secret_key"`
+	PathStyle bool   `json:"path_style"`
 }
 
 func (c *catalogHandler) createStorageLocation(w http.ResponseWriter, r *http.Request) {
@@ -68,8 +84,70 @@ func (c *catalogHandler) createStorageLocation(w http.ResponseWriter, r *http.Re
 	if req.ProviderType == "" {
 		req.ProviderType = "local"
 	}
-	if req.Name == "" || req.ProviderType != "local" || strings.TrimSpace(req.Path) == "" {
-		writeValidation(w, r, "name, provider_type='local', and path are required.")
+	if req.Name == "" {
+		writeValidation(w, r, "name is required.")
+		return
+	}
+
+	var cfgBytes []byte
+	var secretRef string
+	var err error
+
+	switch req.ProviderType {
+	case "local":
+		if strings.TrimSpace(req.Path) == "" {
+			writeValidation(w, r, "path is required for local storage.")
+			return
+		}
+		cfgBytes, _ = json.Marshal(domain.LocalStorageConfig{Path: req.Path})
+
+	case "webdav":
+		if strings.TrimSpace(req.BaseURL) == "" {
+			writeValidation(w, r, "base_url is required for webdav storage.")
+			return
+		}
+		cfgBytes, _ = json.Marshal(domain.WebDAVStorageConfig{
+			BaseURL:  strings.TrimSpace(req.BaseURL),
+			Username: strings.TrimSpace(req.Username),
+		})
+		if req.Password != "" {
+			if c.secretBox == nil {
+				writeValidation(w, r, "ENFILADE_MASTER_KEY must be configured to store remote credentials.")
+				return
+			}
+			secretRef, err = c.secretBox.Encrypt([]byte(req.Password))
+			if err != nil {
+				writeInternal(w, r)
+				return
+			}
+		}
+
+	case "s3":
+		if strings.TrimSpace(req.Endpoint) == "" || strings.TrimSpace(req.Bucket) == "" {
+			writeValidation(w, r, "endpoint and bucket are required for s3 storage.")
+			return
+		}
+		cfgBytes, _ = json.Marshal(domain.S3StorageConfig{
+			Endpoint:  strings.TrimSpace(req.Endpoint),
+			Bucket:    strings.TrimSpace(req.Bucket),
+			Region:    strings.TrimSpace(req.Region),
+			AccessKey: strings.TrimSpace(req.AccessKey),
+			PathStyle: req.PathStyle,
+		})
+		if req.SecretKey != "" {
+			if c.secretBox == nil {
+				writeValidation(w, r, "ENFILADE_MASTER_KEY must be configured to store remote credentials.")
+				return
+			}
+			secretRef, err = c.secretBox.Encrypt([]byte(req.SecretKey))
+			if err != nil {
+				writeInternal(w, r)
+				return
+			}
+		}
+
+	default:
+		writeValidation(w, r, "provider_type must be one of: local, webdav, s3.")
 		return
 	}
 
@@ -78,13 +156,13 @@ func (c *catalogHandler) createStorageLocation(w http.ResponseWriter, r *http.Re
 		writeInternal(w, r)
 		return
 	}
-	cfgBytes, _ := json.Marshal(domain.LocalStorageConfig{Path: req.Path})
 	now := time.Now().UTC()
 	loc := domain.StorageLocation{
 		ID:           id,
 		Name:         req.Name,
-		ProviderType: "local",
+		ProviderType: req.ProviderType,
 		ConfigJSON:   string(cfgBytes),
+		SecretRef:    secretRef,
 		ReadOnly:     true,
 		HealthStatus: "unknown",
 		CreatedAt:    now,
@@ -95,6 +173,53 @@ func (c *catalogHandler) createStorageLocation(w http.ResponseWriter, r *http.Re
 		return
 	}
 	writeJSON(w, http.StatusCreated, loc)
+}
+
+func (c *catalogHandler) testStorageLocation(w http.ResponseWriter, r *http.Request) {
+	loc, err := c.store.GetStorageLocation(r.Context(), r.PathValue("id"))
+	if err != nil {
+		handleCatalogErr(w, r, err)
+		return
+	}
+	if c.openProvider == nil {
+		writeInternal(w, r)
+		return
+	}
+	provider, err := c.openProvider(loc)
+	if err != nil {
+		writeProblem(w, r, ProblemDetails{
+			Type:   "https://enfilade.org/errors/storage-unavailable",
+			Title:  "Provider initialization failed",
+			Status: http.StatusServiceUnavailable,
+			Detail: err.Error(),
+			Code:   "STORAGE_UNAVAILABLE",
+		})
+		return
+	}
+	defer func() { _ = provider.Close() }()
+
+	if err := provider.HealthCheck(r.Context()); err != nil {
+		_ = c.store.UpdateStorageHealth(r.Context(), loc.ID, "offline", err.Error(), nil)
+		code := "STORAGE_UNAVAILABLE"
+		if errors.Is(err, domain.ErrAuthExpired) {
+			code = "STORAGE_AUTH_EXPIRED"
+		}
+		writeProblem(w, r, ProblemDetails{
+			Type:      "https://enfilade.org/errors/storage-unavailable",
+			Title:     "Storage health check failed",
+			Status:    http.StatusServiceUnavailable,
+			Detail:    err.Error(),
+			Code:      code,
+			Retryable: code == "STORAGE_UNAVAILABLE",
+		})
+		return
+	}
+	_ = c.store.UpdateStorageHealth(r.Context(), loc.ID, "healthy", "", nil)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":       "healthy",
+		"provider":     provider.Type(),
+		"capabilities": provider.Capabilities(),
+	})
 }
 
 func (c *catalogHandler) getStorageLocation(w http.ResponseWriter, r *http.Request) {

@@ -8,6 +8,7 @@ type StorageLocation struct {
 	Name         string     `json:"name"`
 	ProviderType string     `json:"provider_type"`
 	ConfigJSON   string     `json:"config_json"`
+	SecretRef    string     `json:"-"` // AEAD-encrypted credential blob; never returned to clients
 	ReadOnly     bool       `json:"read_only"`
 	HealthStatus string     `json:"health_status"`
 	LastScanAt   *time.Time `json:"last_scan_at,omitempty"`
@@ -19,6 +20,23 @@ type StorageLocation struct {
 // LocalStorageConfig is stored in StorageLocation.ConfigJSON for provider_type="local".
 type LocalStorageConfig struct {
 	Path string `json:"path"`
+}
+
+// WebDAVStorageConfig holds non-secret settings for provider_type="webdav".
+// Password is stored encrypted in StorageLocation.SecretRef.
+type WebDAVStorageConfig struct {
+	BaseURL  string `json:"base_url"`
+	Username string `json:"username,omitempty"`
+}
+
+// S3StorageConfig holds non-secret settings for provider_type="s3".
+// SecretKey is stored encrypted in StorageLocation.SecretRef.
+type S3StorageConfig struct {
+	Endpoint  string `json:"endpoint"`
+	Bucket    string `json:"bucket"`
+	Region    string `json:"region,omitempty"`
+	AccessKey string `json:"access_key,omitempty"`
+	PathStyle bool   `json:"path_style,omitempty"`
 }
 
 // Artist is a musical performer or album artist.

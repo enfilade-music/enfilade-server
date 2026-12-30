@@ -24,11 +24,15 @@ func (d *DB) CreateStorageLocation(ctx context.Context, loc domain.StorageLocati
 	if loc.ReadOnly {
 		ro = 1
 	}
+	var secretVal any
+	if loc.SecretRef != "" {
+		secretVal = loc.SecretRef
+	}
 	_, err := d.SQL.ExecContext(ctx,
 		`INSERT INTO storage_locations
-		 (id, name, provider_type, config_json, read_only, health_status, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		loc.ID, loc.Name, loc.ProviderType, loc.ConfigJSON, ro, loc.HealthStatus,
+		 (id, name, provider_type, config_json, secret_ref, read_only, health_status, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		loc.ID, loc.Name, loc.ProviderType, loc.ConfigJSON, secretVal, ro, loc.HealthStatus,
 		loc.CreatedAt.UTC().Format(time.RFC3339Nano),
 		loc.UpdatedAt.UTC().Format(time.RFC3339Nano),
 	)
@@ -37,14 +41,14 @@ func (d *DB) CreateStorageLocation(ctx context.Context, loc domain.StorageLocati
 
 func (d *DB) GetStorageLocation(ctx context.Context, id string) (domain.StorageLocation, error) {
 	row := d.SQL.QueryRowContext(ctx,
-		`SELECT id, name, provider_type, config_json, read_only, health_status, last_scan_at, last_error, created_at, updated_at
+		`SELECT id, name, provider_type, config_json, COALESCE(secret_ref,''), read_only, health_status, last_scan_at, last_error, created_at, updated_at
 		 FROM storage_locations WHERE id = ?`, id)
 	return scanStorageLocation(row)
 }
 
 func (d *DB) ListStorageLocations(ctx context.Context) ([]domain.StorageLocation, error) {
 	rows, err := d.SQL.QueryContext(ctx,
-		`SELECT id, name, provider_type, config_json, read_only, health_status, last_scan_at, last_error, created_at, updated_at
+		`SELECT id, name, provider_type, config_json, COALESCE(secret_ref,''), read_only, health_status, last_scan_at, last_error, created_at, updated_at
 		 FROM storage_locations ORDER BY created_at ASC`)
 	if err != nil {
 		return nil, err
@@ -71,7 +75,7 @@ func scanStorageLocation(s rowScanner) (domain.StorageLocation, error) {
 	var ro int
 	var lastScan, lastErr sql.NullString
 	var created, updated string
-	if err := s.Scan(&loc.ID, &loc.Name, &loc.ProviderType, &loc.ConfigJSON, &ro, &loc.HealthStatus, &lastScan, &lastErr, &created, &updated); err != nil {
+	if err := s.Scan(&loc.ID, &loc.Name, &loc.ProviderType, &loc.ConfigJSON, &loc.SecretRef, &ro, &loc.HealthStatus, &lastScan, &lastErr, &created, &updated); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return domain.StorageLocation{}, domain.ErrNotFound
 		}

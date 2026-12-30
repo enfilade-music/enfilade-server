@@ -16,11 +16,13 @@ import (
 	"github.com/enfilade-music/enfilade-server/internal/infra/auth"
 	"github.com/enfilade-music/enfilade-server/internal/infra/cache"
 	"github.com/enfilade-music/enfilade-server/internal/infra/config"
+	"github.com/enfilade-music/enfilade-server/internal/infra/crypto"
 	"github.com/enfilade-music/enfilade-server/internal/infra/db/sqlite"
 	"github.com/enfilade-music/enfilade-server/internal/infra/logging"
 	"github.com/enfilade-music/enfilade-server/internal/metadata/ffprobe"
 	"github.com/enfilade-music/enfilade-server/internal/playback"
 	"github.com/enfilade-music/enfilade-server/internal/port"
+	"github.com/enfilade-music/enfilade-server/internal/storage/factory"
 	"github.com/enfilade-music/enfilade-server/internal/storage/local"
 )
 
@@ -99,13 +101,29 @@ func run() error {
 	}
 	db.AttachArtworkCache(artCache)
 
+	var secretBox *crypto.Box
+	if cfg.MasterKey != "" || cfg.MasterKeyFile != "" {
+		key, err := crypto.LoadMasterKey(cfg.MasterKey, cfg.MasterKeyFile)
+		if err != nil {
+			return err
+		}
+		secretBox, err = crypto.NewBox("k1", key)
+		if err != nil {
+			return err
+		}
+	}
+
 	openLocal := func(root string) (port.StorageProvider, error) {
 		return local.New(root)
 	}
+	openProvider := func(loc domain.StorageLocation) (port.StorageProvider, error) {
+		return factory.Open(loc, secretBox)
+	}
 	scanner := &app.Scanner{
-		Store:     db,
-		Extractor: ffprobe.New(),
-		OpenLocal: openLocal,
+		Store:        db,
+		Extractor:    ffprobe.New(),
+		OpenLocal:    openLocal,
+		OpenProvider: openProvider,
 	}
 
 	signer, err := playback.NewStreamTokenSigner(nil)
@@ -125,10 +143,12 @@ func run() error {
 			CatalogStore:  db,
 			Scanner:       scanner,
 			ArtworkCache:  artCache,
+			SecretBox:     secretBox,
 			PlaybackStore: db,
 			StreamSigner:  signer,
 			Transcoder:    transcoder,
 			OpenLocal:     openLocal,
+			OpenProvider:  openProvider,
 		}),
 		ReadHeaderTimeout: 5 * time.Second,
 	}

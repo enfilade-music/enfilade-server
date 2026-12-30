@@ -19,12 +19,13 @@ import (
 const streamTokenTTL = 15 * time.Minute
 
 type playbackHandler struct {
-	catalog    port.CatalogStore
-	store      port.PlaybackStore
-	authStore  port.AuthStore
-	signer     *playback.StreamTokenSigner
-	transcoder port.Transcoder
-	openLocal  func(root string) (port.StorageProvider, error)
+	catalog      port.CatalogStore
+	store        port.PlaybackStore
+	authStore    port.AuthStore
+	signer       *playback.StreamTokenSigner
+	transcoder   port.Transcoder
+	openLocal    func(root string) (port.StorageProvider, error)
+	openProvider func(loc domain.StorageLocation) (port.StorageProvider, error)
 }
 
 func (p *playbackHandler) register(mux *http.ServeMux, wrap func(http.Handler) http.Handler) {
@@ -160,7 +161,7 @@ func (p *playbackHandler) stream(w http.ResponseWriter, r *http.Request) {
 	}
 
 	loc, err := p.catalog.GetStorageLocation(ctx, chosen.StorageLocationID)
-	if err != nil || loc.ProviderType != "local" {
+	if err != nil {
 		writeProblem(w, r, ProblemDetails{
 			Type:      "https://enfilade.org/errors/storage-unavailable",
 			Title:     "Storage provider unavailable",
@@ -170,19 +171,28 @@ func (p *playbackHandler) stream(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	var cfg domain.LocalStorageConfig
-	if err := json.Unmarshal([]byte(loc.ConfigJSON), &cfg); err != nil || cfg.Path == "" {
-		writeInternal(w, r)
-		return
-	}
 
 	mode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("mode")))
 	if mode == "" {
 		mode = "direct"
 	}
 
-	// Optional transcoding path.
+	// Optional transcoding path (currently local files only).
 	if mode == "transcode" {
+		if loc.ProviderType != "local" {
+			writeProblem(w, r, ProblemDetails{
+				Type:   "https://enfilade.org/errors/transcode-failed",
+				Title:  "Transcoding not yet supported for remote providers",
+				Status: http.StatusBadRequest,
+				Code:   "TRANSCODE_FAILED",
+			})
+			return
+		}
+		var cfg domain.LocalStorageConfig
+		if err := json.Unmarshal([]byte(loc.ConfigJSON), &cfg); err != nil || cfg.Path == "" {
+			writeInternal(w, r)
+			return
+		}
 		if p.transcoder == nil {
 			writeProblem(w, r, ProblemDetails{
 				Type:   "https://enfilade.org/errors/transcode-failed",
@@ -220,8 +230,19 @@ func (p *playbackHandler) stream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Direct streaming path (default) with RFC 9110 Range support.
-	provider, err := p.openLocal(cfg.Path)
+	// Direct streaming path (default) across local, WebDAV, and S3 with RFC 9110 Range support.
+	var provider port.StorageProvider
+	switch {
+	case p.openProvider != nil:
+		provider, err = p.openProvider(loc)
+	case loc.ProviderType == "local" && p.openLocal != nil:
+		var cfg domain.LocalStorageConfig
+		if err = json.Unmarshal([]byte(loc.ConfigJSON), &cfg); err == nil && cfg.Path != "" {
+			provider, err = p.openLocal(cfg.Path)
+		}
+	default:
+		err = domain.ErrUnavailable
+	}
 	if err != nil {
 		writeProblem(w, r, ProblemDetails{
 			Type:      "https://enfilade.org/errors/storage-unavailable",
