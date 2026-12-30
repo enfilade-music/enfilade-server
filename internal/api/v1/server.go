@@ -1,0 +1,131 @@
+package v1
+
+import (
+	"context"
+	"log/slog"
+	"net/http"
+	"time"
+
+	"github.com/enfilade-music/enfilade-server/internal/domain"
+	"github.com/enfilade-music/enfilade-server/internal/infra/auth"
+	"github.com/enfilade-music/enfilade-server/internal/port"
+)
+
+type ctxKey string
+
+const requestIDKey ctxKey = "request_id"
+
+// ServerOptions configures the v1 HTTP handler.
+type ServerOptions struct {
+	Version   string
+	Logger    *slog.Logger
+	Readiness port.ReadinessChecker
+	AuthStore port.AuthStore
+	Hasher    port.PasswordHasher
+	Limiter   *auth.RateLimiter
+}
+
+// NewHandler builds the Milestone 1 HTTP router with middleware.
+func NewHandler(opts ServerOptions) http.Handler {
+	mux := http.NewServeMux()
+
+	if opts.AuthStore != nil && opts.Hasher != nil {
+		limiter := opts.Limiter
+		if limiter == nil {
+			limiter = auth.NewRateLimiter(10, time.Minute)
+		}
+		(&authHandler{store: opts.AuthStore, hasher: opts.Hasher, limiter: limiter}).register(mux)
+	}
+
+	mux.HandleFunc("GET /health/live", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
+	})
+
+	mux.HandleFunc("GET /health/ready", func(w http.ResponseWriter, r *http.Request) {
+		if opts.Readiness != nil {
+			if err := opts.Readiness.Ready(r.Context()); err != nil {
+				writeProblem(w, r, ProblemDetails{
+					Type:      "https://enfilade.org/errors/internal",
+					Title:     "Server not ready",
+					Status:    http.StatusServiceUnavailable,
+					Detail:    "Database readiness check failed.",
+					Code:      "STORAGE_UNAVAILABLE",
+					Retryable: true,
+				})
+				return
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status": "ok",
+			"checks": map[string]string{"database": "ok"},
+		})
+	})
+
+	mux.HandleFunc("GET /api/v1/server/info", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"name":         "enfilade-server",
+			"version":      opts.Version,
+			"api_versions": []string{"v1"},
+			"features": map[string]bool{
+				"transcoding": false,
+				"subsonic":    false,
+			},
+		})
+	})
+
+	var handler http.Handler = mux
+	handler = accessLogMiddleware(opts.Logger, handler)
+	handler = requestIDMiddleware(handler)
+	return handler
+}
+
+func requestIDMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reqID := r.Header.Get("X-Request-Id")
+		if reqID == "" {
+			if generated, err := domain.NewID(); err == nil {
+				reqID = generated
+			}
+		}
+		if reqID != "" {
+			w.Header().Set("X-Request-Id", reqID)
+			r = r.WithContext(context.WithValue(r.Context(), requestIDKey, reqID))
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func requestIDFromContext(ctx context.Context) string {
+	if v, ok := ctx.Value(requestIDKey).(string); ok {
+		return v
+	}
+	return ""
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (s *statusRecorder) WriteHeader(code int) {
+	s.status = code
+	s.ResponseWriter.WriteHeader(code)
+}
+
+func accessLogMiddleware(logger *slog.Logger, next http.Handler) http.Handler {
+	if logger == nil {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(rec, r)
+		logger.Info("http request",
+			"method", r.Method,
+			"path", r.URL.Path,
+			"status", rec.status,
+			"duration_ms", time.Since(start).Milliseconds(),
+			"request_id", requestIDFromContext(r.Context()),
+		)
+	})
+}

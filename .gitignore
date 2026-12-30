@@ -1,0 +1,7 @@
+bin/
+data/
+cache/
+*.db
+*.db-shm
+*.db-wal
+.env
