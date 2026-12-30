@@ -14,6 +14,8 @@ type Config struct {
 	LogFormat       string
 	DBPath          string
 	CacheDir        string
+	MasterKey       string
+	MasterKeyFile   string
 	AdminUsername   string
 	AdminPassword   string
 	ShutdownTimeout time.Duration
@@ -28,6 +30,8 @@ func Load() (Config, error) {
 		LogFormat:       strings.ToLower(envOr("ENFILADE_LOG_FORMAT", "text")),
 		DBPath:          envOr("ENFILADE_DB_PATH", "./data/enfilade.db"),
 		CacheDir:        envOr("ENFILADE_CACHE_DIR", "./cache"),
+		MasterKey:       os.Getenv("ENFILADE_MASTER_KEY"),
+		MasterKeyFile:   os.Getenv("ENFILADE_MASTER_KEY_FILE"),
 		AdminUsername:   os.Getenv("ENFILADE_ADMIN_USERNAME"),
 		AdminPassword:   os.Getenv("ENFILADE_ADMIN_PASSWORD"),
 		ShutdownTimeout: 10 * time.Second,
