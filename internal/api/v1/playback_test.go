@@ -103,6 +103,12 @@ func TestStreamingPlaylistsAndHistoryEndToEnd(t *testing.T) {
 	_ = json.Unmarshal(rec.Body.Bytes(), &loc)
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, authReq(http.MethodPost, "/api/v1/storage-locations/"+loc.ID+"/scan", nil))
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("scan failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var accepted domain.ScanJob
+	_ = json.Unmarshal(rec.Body.Bytes(), &accepted)
+	_ = waitForScanJob(t, h, authReq, accepted.ID)
 
 	// Get track ID.
 	rec = httptest.NewRecorder()

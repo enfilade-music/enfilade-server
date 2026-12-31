@@ -58,3 +58,46 @@ func TestHealthReadyFailureReturnsProblemJSON(t *testing.T) {
 		t.Fatalf("unexpected problem details: %+v", p)
 	}
 }
+
+func TestCORSMiddleware(t *testing.T) {
+	h := v1.NewHandler(v1.ServerOptions{
+		Version:     "0.1.0-test",
+		CORSOrigins: []string{"https://player.example.com"},
+		Readiness:   stubReady{},
+	})
+
+	// Allowed preflight.
+	req := httptest.NewRequest(http.MethodOptions, "/api/v1/server/info", nil)
+	req.Header.Set("Origin", "https://player.example.com")
+	req.Header.Set("Access-Control-Request-Method", "GET")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("allowed preflight: got %d, want 204", rec.Code)
+	}
+	if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "https://player.example.com" {
+		t.Fatalf("got Allow-Origin %q", got)
+	}
+
+	// Disallowed preflight.
+	req = httptest.NewRequest(http.MethodOptions, "/api/v1/server/info", nil)
+	req.Header.Set("Origin", "https://evil.example.com")
+	req.Header.Set("Access-Control-Request-Method", "GET")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("disallowed preflight: got %d, want 403", rec.Code)
+	}
+	if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "" {
+		t.Fatalf("unexpected Allow-Origin %q", got)
+	}
+
+	// Allowed actual request exposes Range headers.
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/server/info", nil)
+	req.Header.Set("Origin", "https://player.example.com")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || rec.Header().Get("Access-Control-Allow-Origin") != "https://player.example.com" {
+		t.Fatalf("actual request failed: code=%d allow-origin=%q", rec.Code, rec.Header().Get("Access-Control-Allow-Origin"))
+	}
+}

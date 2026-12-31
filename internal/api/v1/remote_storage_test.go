@@ -184,11 +184,15 @@ func TestRemoteWebDAVCreateProbeScanAndStreamEndToEnd(t *testing.T) {
 		t.Fatalf("probe failed: %d %s", rec.Code, rec.Body.String())
 	}
 
-	// 3. Remote scan extracts real tags from .m4a stream.
+	// 3. Remote scan extracts real tags from .m4a stream (async 202 Accepted).
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, authReq(http.MethodPost, "/api/v1/storage-locations/"+loc.ID+"/scan", nil))
-	var job domain.ScanJob
-	_ = json.Unmarshal(rec.Body.Bytes(), &job)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("remote scan failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var accepted domain.ScanJob
+	_ = json.Unmarshal(rec.Body.Bytes(), &accepted)
+	job := waitForScanJob(t, h, authReq, accepted.ID)
 	if job.Status != "completed" || job.FilesAdded != 1 {
 		t.Fatalf("unexpected remote scan job: %+v", job)
 	}

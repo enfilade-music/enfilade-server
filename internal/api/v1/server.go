@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/enfilade-music/enfilade-server/internal/app"
@@ -23,6 +24,7 @@ const requestIDKey ctxKey = "request_id"
 type ServerOptions struct {
 	Version       string
 	Logger        *slog.Logger
+	CORSOrigins   []string
 	Readiness     port.ReadinessChecker
 	AuthStore     port.AuthStore
 	Hasher        port.PasswordHasher
@@ -112,9 +114,57 @@ func NewHandler(opts ServerOptions) http.Handler {
 	})
 
 	var handler http.Handler = mux
+	handler = corsMiddleware(opts.CORSOrigins, handler)
 	handler = accessLogMiddleware(opts.Logger, handler)
 	handler = requestIDMiddleware(handler)
 	return handler
+}
+
+func corsMiddleware(allowedOrigins []string, next http.Handler) http.Handler {
+	if len(allowedOrigins) == 0 {
+		return next
+	}
+	allowAll := false
+	allowed := make(map[string]struct{}, len(allowedOrigins))
+	for _, raw := range allowedOrigins {
+		o := strings.TrimSpace(raw)
+		if o == "" {
+			continue
+		}
+		if o == "*" {
+			allowAll = true
+			continue
+		}
+		allowed[o] = struct{}{}
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		origin := r.Header.Get("Origin")
+		matched := ""
+		if origin != "" {
+			if allowAll {
+				matched = "*"
+			} else if _, ok := allowed[origin]; ok {
+				matched = origin
+				w.Header().Add("Vary", "Origin")
+			}
+		}
+		if matched != "" {
+			w.Header().Set("Access-Control-Allow-Origin", matched)
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS, HEAD")
+			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Range, X-Request-Id")
+			w.Header().Set("Access-Control-Expose-Headers", "Accept-Ranges, Content-Length, Content-Range, ETag, X-Request-Id")
+			w.Header().Set("Access-Control-Max-Age", "600")
+		}
+		if r.Method == http.MethodOptions && origin != "" && r.Header.Get("Access-Control-Request-Method") != "" {
+			if matched != "" {
+				w.WriteHeader(http.StatusNoContent)
+			} else {
+				w.WriteHeader(http.StatusForbidden)
+			}
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func requestIDMiddleware(next http.Handler) http.Handler {

@@ -59,7 +59,16 @@ func (s *Scanner) ScanLocalStorage(ctx context.Context, loc domain.StorageLocati
 
 // ScanStorage runs an incremental scan for any supported StorageLocation.
 func (s *Scanner) ScanStorage(ctx context.Context, loc domain.StorageLocation) (domain.ScanJob, error) {
-	now := time.Now().UTC()
+	job, err := s.PrepareScanJob(ctx, loc)
+	if err != nil {
+		return domain.ScanJob{}, err
+	}
+	return s.RunScanJob(ctx, job, loc)
+}
+
+// PrepareScanJob creates and persists a new running ScanJob record so HTTP
+// callers can return 202 Accepted immediately while RunScanJob executes.
+func (s *Scanner) PrepareScanJob(ctx context.Context, loc domain.StorageLocation) (domain.ScanJob, error) {
 	jobID, err := domain.NewID()
 	if err != nil {
 		return domain.ScanJob{}, err
@@ -68,12 +77,18 @@ func (s *Scanner) ScanStorage(ctx context.Context, loc domain.StorageLocation) (
 		ID:                jobID,
 		StorageLocationID: loc.ID,
 		Status:            "running",
-		StartedAt:         now,
+		StartedAt:         time.Now().UTC(),
 	}
 	if err := s.Store.CreateScanJob(ctx, job); err != nil {
 		return domain.ScanJob{}, err
 	}
+	return job, nil
+}
 
+// RunScanJob executes a previously created ScanJob and periodically flushes
+// progress counters so polling clients see live status updates.
+func (s *Scanner) RunScanJob(ctx context.Context, job domain.ScanJob, loc domain.StorageLocation) (domain.ScanJob, error) {
+	var err error
 	fail := func(scanErr error) (domain.ScanJob, error) {
 		fin := time.Now().UTC()
 		job.Status = "failed"
@@ -139,7 +154,17 @@ func (s *Scanner) ScanStorage(ctx context.Context, loc domain.StorageLocation) (
 		}
 	}
 
+	const progressFlushEvery = 25
+	const progressFlushInterval = 2 * time.Second
+	lastFlush := time.Now()
 	seenKeys := make(map[string]struct{})
+	flushProgress := func(force bool) {
+		if force || (job.FilesScanned > 0 && job.FilesScanned%progressFlushEvery == 0) || time.Since(lastFlush) >= progressFlushInterval {
+			_ = s.Store.UpdateScanJob(ctx, job)
+			lastFlush = time.Now()
+		}
+	}
+
 	for _, obj := range objects {
 		if err := ctx.Err(); err != nil {
 			return fail(err)
@@ -153,6 +178,7 @@ func (s *Scanner) ScanStorage(ctx context.Context, loc domain.StorageLocation) (
 				ObjectKey: obj.Key,
 				Reason:    reason,
 			})
+			flushProgress(false)
 			continue
 		}
 		if _, ok := supportedAudioExts[ext]; !ok {
@@ -165,6 +191,7 @@ func (s *Scanner) ScanStorage(ctx context.Context, loc domain.StorageLocation) (
 		existing, err := s.Store.GetMusicFileByKey(ctx, loc.ID, obj.Key)
 		if err == nil && existing.Status == "active" && existing.SizeBytes == obj.Size && !obj.ModTime.IsZero() && existing.ModTime.Equal(obj.ModTime) {
 			job.FilesSkipped++
+			flushProgress(false)
 			continue
 		}
 
@@ -244,6 +271,7 @@ func (s *Scanner) ScanStorage(ctx context.Context, loc domain.StorageLocation) (
 		} else {
 			job.FilesUpdated++
 		}
+		flushProgress(false)
 	}
 
 	missing, err := s.Store.MarkUnseenFilesMissing(ctx, loc.ID, seenKeys, time.Now().UTC())

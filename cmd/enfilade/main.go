@@ -137,6 +137,7 @@ func run() error {
 		Handler: v1.NewHandler(v1.ServerOptions{
 			Version:       cfg.Version,
 			Logger:        logger,
+			CORSOrigins:   cfg.CORSOrigins,
 			Readiness:     db,
 			AuthStore:     db,
 			Hasher:        hasher,

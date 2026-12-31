@@ -32,6 +32,28 @@ func runFFmpeg(t *testing.T, args ...string) {
 	}
 }
 
+func waitForScanJob(t *testing.T, h http.Handler, authReq func(method, target string, body []byte) *http.Request, jobID string) domain.ScanJob {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, authReq(http.MethodGet, "/api/v1/jobs/"+jobID, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("get scan job %s failed: %d %s", jobID, rec.Code, rec.Body.String())
+		}
+		var job domain.ScanJob
+		if err := json.Unmarshal(rec.Body.Bytes(), &job); err != nil {
+			t.Fatalf("decode scan job: %v", err)
+		}
+		if job.Status != "running" {
+			return job
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("scan job %s did not complete before timeout", jobID)
+	return domain.ScanJob{}
+}
+
 func TestCatalogScanSearchOverridesAndITunesFormats(t *testing.T) {
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Skip("ffmpeg not installed")
@@ -172,14 +194,18 @@ func TestCatalogScanSearchOverridesAndITunesFormats(t *testing.T) {
 	var loc domain.StorageLocation
 	_ = json.Unmarshal(rec.Body.Bytes(), &loc)
 
-	// Run initial scan.
+	// Run initial scan (returns 202 Accepted and runs asynchronously).
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, authReq(http.MethodPost, "/api/v1/storage-locations/"+loc.ID+"/scan", nil))
-	if rec.Code != http.StatusOK {
+	if rec.Code != http.StatusAccepted {
 		t.Fatalf("scan failed: %d %s", rec.Code, rec.Body.String())
 	}
-	var job domain.ScanJob
-	_ = json.Unmarshal(rec.Body.Bytes(), &job)
+	var accepted domain.ScanJob
+	_ = json.Unmarshal(rec.Body.Bytes(), &accepted)
+	if accepted.Status != "running" || accepted.ID == "" {
+		t.Fatalf("expected running scan job on 202, got: %+v", accepted)
+	}
+	job := waitForScanJob(t, h, authReq, accepted.ID)
 	if job.Status != "completed" || job.FilesAdded != 5 || job.FilesScanned != 5 {
 		t.Fatalf("unexpected scan job: %+v", job)
 	}
@@ -190,8 +216,12 @@ func TestCatalogScanSearchOverridesAndITunesFormats(t *testing.T) {
 	// Second scan should skip all 5 unchanged files.
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, authReq(http.MethodPost, "/api/v1/storage-locations/"+loc.ID+"/scan", nil))
-	var job2 domain.ScanJob
-	_ = json.Unmarshal(rec.Body.Bytes(), &job2)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("rescan failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var accepted2 domain.ScanJob
+	_ = json.Unmarshal(rec.Body.Bytes(), &accepted2)
+	job2 := waitForScanJob(t, h, authReq, accepted2.ID)
 	if job2.FilesSkipped != 5 {
 		t.Fatalf("expected 5 skipped files on rescan, got %+v", job2)
 	}
@@ -246,6 +276,12 @@ func TestCatalogScanSearchOverridesAndITunesFormats(t *testing.T) {
 
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, authReq(http.MethodPost, "/api/v1/storage-locations/"+loc.ID+"/scan", nil))
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("forced rescan failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var accepted3 domain.ScanJob
+	_ = json.Unmarshal(rec.Body.Bytes(), &accepted3)
+	_ = waitForScanJob(t, h, authReq, accepted3.ID)
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, authReq(http.MethodGet, "/api/v1/tracks/"+aacTrack.ID, nil))
 	var after domain.Track

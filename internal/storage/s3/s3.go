@@ -5,6 +5,7 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"path"
@@ -50,7 +51,20 @@ func New(cfg Config) (*Provider, error) {
 	}
 	cl := cfg.HTTPClient
 	if cl == nil {
-		cl = &http.Client{Timeout: 30 * time.Second}
+		cl = &http.Client{
+			// No total request Timeout so long lossless audio streams are never cut off;
+			// metadata operations apply their own bounded context deadlines.
+			Transport: &http.Transport{
+				DialContext: (&net.Dialer{
+					Timeout:   10 * time.Second,
+					KeepAlive: 30 * time.Second,
+				}).DialContext,
+				TLSHandshakeTimeout:   10 * time.Second,
+				ResponseHeaderTimeout: 30 * time.Second,
+				IdleConnTimeout:       90 * time.Second,
+				MaxIdleConnsPerHost:   16,
+			},
+		}
 	}
 	return &Provider{
 		base:      u,
@@ -81,6 +95,8 @@ func (p *Provider) HealthCheck(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	ctx, cancel := withDefaultTimeout(ctx, 10*time.Second)
+	defer cancel()
 	q := url.Values{"list-type": {"2"}, "max-keys": {"1"}}
 	req, err := p.newRequest(ctx, http.MethodGet, "", q)
 	if err != nil {
@@ -113,6 +129,8 @@ func (p *Provider) List(ctx context.Context, opts port.ListOptions) (port.ListRe
 	if err := ctx.Err(); err != nil {
 		return port.ListResult{}, err
 	}
+	ctx, cancel := withDefaultTimeout(ctx, 30*time.Second)
+	defer cancel()
 	q := url.Values{"list-type": {"2"}}
 	if opts.Prefix != "" {
 		q.Set("prefix", strings.TrimLeft(opts.Prefix, "/"))
@@ -169,6 +187,8 @@ func (p *Provider) Stat(ctx context.Context, key string) (port.ObjectMeta, error
 	if err := ctx.Err(); err != nil {
 		return port.ObjectMeta{}, err
 	}
+	ctx, cancel := withDefaultTimeout(ctx, 10*time.Second)
+	defer cancel()
 	clean, err := validateKey(key)
 	if err != nil {
 		return port.ObjectMeta{}, err
@@ -254,6 +274,13 @@ func (p *Provider) Open(ctx context.Context, key string, rng *port.ByteRange) (p
 }
 
 func (p *Provider) Close() error { return nil }
+
+func withDefaultTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if _, hasDeadline := ctx.Deadline(); hasDeadline {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, d)
+}
 
 func (p *Provider) newRequest(ctx context.Context, method, key string, q url.Values) (*http.Request, error) {
 	u := *p.base

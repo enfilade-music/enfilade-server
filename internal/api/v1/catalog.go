@@ -1,6 +1,7 @@
 package v1
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -246,12 +247,16 @@ func (c *catalogHandler) scanStorageLocation(w http.ResponseWriter, r *http.Requ
 		})
 		return
 	}
-	job, err := c.scanner.ScanLocalStorage(r.Context(), loc)
+	job, err := c.scanner.PrepareScanJob(r.Context(), loc)
 	if err != nil {
-		writeJSON(w, http.StatusOK, job)
+		writeInternal(w, r)
 		return
 	}
-	writeJSON(w, http.StatusOK, job)
+	bgCtx := context.WithoutCancel(r.Context())
+	go func() {
+		_, _ = c.scanner.RunScanJob(bgCtx, job, loc)
+	}()
+	writeJSON(w, http.StatusAccepted, job)
 }
 
 func (c *catalogHandler) listArtists(w http.ResponseWriter, r *http.Request) {

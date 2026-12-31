@@ -18,6 +18,7 @@ type Config struct {
 	MasterKeyFile   string
 	AdminUsername   string
 	AdminPassword   string
+	CORSOrigins     []string
 	ShutdownTimeout time.Duration
 	Version         string
 }
@@ -36,6 +37,14 @@ func Load() (Config, error) {
 		AdminPassword:   os.Getenv("ENFILADE_ADMIN_PASSWORD"),
 		ShutdownTimeout: 10 * time.Second,
 		Version:         envOr("ENFILADE_VERSION", "0.1.0-dev"),
+	}
+
+	if raw := os.Getenv("ENFILADE_CORS_ORIGINS"); raw != "" {
+		for _, part := range strings.Split(raw, ",") {
+			if origin := strings.TrimSpace(part); origin != "" {
+				cfg.CORSOrigins = append(cfg.CORSOrigins, origin)
+			}
+		}
 	}
 
 	if raw := os.Getenv("ENFILADE_SHUTDOWN_TIMEOUT"); raw != "" {
