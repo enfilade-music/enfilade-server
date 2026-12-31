@@ -80,7 +80,7 @@ func (c *MusicBrainzClient) httpClient() *http.Client {
 	if c.HTTPClient != nil {
 		return c.HTTPClient
 	}
-	return &http.Client{Timeout: 15 * time.Second}
+	return &http.Client{Timeout: 30 * time.Second}
 }
 
 func (c *MusicBrainzClient) userAgent() string {

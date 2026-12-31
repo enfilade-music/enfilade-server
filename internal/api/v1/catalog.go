@@ -139,6 +139,7 @@ func (c *catalogHandler) fetchAlbumArtwork(w http.ResponseWriter, r *http.Reques
 	var imgData []byte
 	var imgMime string
 	var matchedMBID string
+	var lastFetchErr string
 	for _, m := range matches {
 		data, ct, fetchErr := c.musicBrainz.FetchCoverArt(r.Context(), m.MBID)
 		if fetchErr == nil && len(data) > 0 {
@@ -146,6 +147,9 @@ func (c *catalogHandler) fetchAlbumArtwork(w http.ResponseWriter, r *http.Reques
 			imgMime = ct
 			matchedMBID = m.MBID
 			break
+		}
+		if fetchErr != nil {
+			lastFetchErr = fetchErr.Error()
 		}
 		if m.ReleaseGroupMBID != "" {
 			data, ct, fetchErr = c.musicBrainz.FetchReleaseGroupCoverArt(r.Context(), m.ReleaseGroupMBID)
@@ -155,14 +159,21 @@ func (c *catalogHandler) fetchAlbumArtwork(w http.ResponseWriter, r *http.Reques
 				matchedMBID = m.ReleaseGroupMBID
 				break
 			}
+			if fetchErr != nil {
+				lastFetchErr = fetchErr.Error()
+			}
 		}
 	}
 	if len(imgData) == 0 {
+		detail := "No cover art found in Cover Art Archive for this album."
+		if lastFetchErr != "" {
+			detail += " Last error: " + lastFetchErr
+		}
 		writeProblem(w, r, ProblemDetails{
 			Type:   "https://enfilade.org/errors/not-found",
 			Title:  "No cover art found",
 			Status: http.StatusNotFound,
-			Detail: "No cover art found in Cover Art Archive for this album.",
+			Detail: detail,
 			Code:   "NOT_FOUND",
 		})
 		return
