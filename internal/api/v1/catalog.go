@@ -36,6 +36,7 @@ func (c *catalogHandler) register(mux *http.ServeMux, wrap func(http.Handler) ht
 	mux.Handle("GET /api/v1/artists", wrap(http.HandlerFunc(c.listArtists)))
 	mux.Handle("GET /api/v1/albums", wrap(http.HandlerFunc(c.listAlbums)))
 	mux.Handle("GET /api/v1/albums/{id}", wrap(http.HandlerFunc(c.getAlbum)))
+	mux.Handle("POST /api/v1/albums/{id}/fetch-artwork", wrap(http.HandlerFunc(c.fetchAlbumArtwork)))
 	mux.Handle("GET /api/v1/tracks", wrap(http.HandlerFunc(c.listTracks)))
 	mux.Handle("GET /api/v1/tracks/{id}", wrap(http.HandlerFunc(c.getTrack)))
 	mux.Handle("PATCH /api/v1/tracks/{id}/overrides", wrap(http.HandlerFunc(c.updateTrackOverrides)))
@@ -77,6 +78,101 @@ func (c *catalogHandler) lookupMusicBrainzReleases(w http.ResponseWriter, r *htt
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": matches})
+}
+
+type artworkSaver interface {
+	SaveAlbumArtwork(ctx context.Context, albumID, contentHash, mimeType, storageRef, source string, now time.Time) (string, error)
+}
+
+func extForArtworkMime(mime string) string {
+	switch strings.ToLower(strings.TrimSpace(mime)) {
+	case "image/png":
+		return ".png"
+	case "image/webp":
+		return ".webp"
+	default:
+		return ".jpg"
+	}
+}
+
+func (c *catalogHandler) fetchAlbumArtwork(w http.ResponseWriter, r *http.Request) {
+	if !requireAdmin(w, r) {
+		return
+	}
+	if c.musicBrainz == nil {
+		writeProblem(w, r, ProblemDetails{
+			Type:   "https://enfilade.org/errors/disabled",
+			Title:  "MusicBrainz enrichment is disabled",
+			Status: http.StatusServiceUnavailable,
+			Detail: "Set ENFILADE_MUSICBRAINZ_ENABLED=true to fetch album artwork.",
+			Code:   "FEATURE_DISABLED",
+		})
+		return
+	}
+	if c.artworkCache == nil {
+		writeInternal(w, r)
+		return
+	}
+	saver, ok := c.store.(artworkSaver)
+	if !ok {
+		writeInternal(w, r)
+		return
+	}
+	albumID := r.PathValue("id")
+	al, _, err := c.store.GetAlbumDetail(r.Context(), albumID)
+	if err != nil {
+		handleCatalogErr(w, r, err)
+		return
+	}
+	matches, err := c.musicBrainz.LookupRelease(r.Context(), al.ArtistName, al.Title, 5)
+	if err != nil {
+		writeProblem(w, r, ProblemDetails{
+			Type:      "https://enfilade.org/errors/upstream",
+			Title:     "MusicBrainz lookup failed",
+			Status:    http.StatusBadGateway,
+			Detail:    err.Error(),
+			Code:      "UPSTREAM_ERROR",
+			Retryable: true,
+		})
+		return
+	}
+	var imgData []byte
+	var imgMime string
+	var matchedMBID string
+	for _, m := range matches {
+		data, ct, fetchErr := c.musicBrainz.FetchCoverArt(r.Context(), m.MBID)
+		if fetchErr == nil && len(data) > 0 {
+			imgData = data
+			imgMime = ct
+			matchedMBID = m.MBID
+			break
+		}
+	}
+	if len(imgData) == 0 {
+		writeProblem(w, r, ProblemDetails{
+			Type:   "https://enfilade.org/errors/not-found",
+			Title:  "No cover art found",
+			Status: http.StatusNotFound,
+			Detail: "No cover art found in Cover Art Archive for this album.",
+			Code:   "NOT_FOUND",
+		})
+		return
+	}
+	hash, ref, err := c.artworkCache.Put(imgData, extForArtworkMime(imgMime))
+	if err != nil {
+		writeInternal(w, r)
+		return
+	}
+	artID, err := saver.SaveAlbumArtwork(r.Context(), albumID, hash, imgMime, ref, "external", time.Now().UTC())
+	if err != nil {
+		writeInternal(w, r)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"artwork_id": artID,
+		"mbid":       matchedMBID,
+		"source":     "coverartarchive",
+	})
 }
 
 func (c *catalogHandler) listStorageLocations(w http.ResponseWriter, r *http.Request) {

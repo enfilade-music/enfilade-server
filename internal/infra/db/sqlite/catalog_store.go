@@ -632,6 +632,30 @@ func (d *DB) GetArtwork(ctx context.Context, artworkID string) (domain.Artwork, 
 	return aw, nil
 }
 
+// SaveAlbumArtwork inserts (or reuses) an artwork record for an album and returns its artwork ID.
+func (d *DB) SaveAlbumArtwork(ctx context.Context, albumID, contentHash, mimeType, storageRef, source string, now time.Time) (string, error) {
+	var existingID string
+	err := d.SQL.QueryRowContext(ctx,
+		`SELECT id FROM artworks WHERE owner_type = 'album' AND owner_id = ? AND content_hash = ? LIMIT 1`,
+		albumID, contentHash,
+	).Scan(&existingID)
+	if err == nil && existingID != "" {
+		return existingID, nil
+	}
+	artID, err := domain.NewID()
+	if err != nil {
+		return "", err
+	}
+	if _, err := d.SQL.ExecContext(ctx,
+		`INSERT INTO artworks (id, owner_type, owner_id, source, content_hash, mime_type, storage_ref, created_at)
+		 VALUES (?, 'album', ?, ?, ?, ?, ?, ?)`,
+		artID, albumID, source, contentHash, mimeType, storageRef, now.UTC().Format(time.RFC3339Nano),
+	); err != nil {
+		return "", err
+	}
+	return artID, nil
+}
+
 func (d *DB) Search(ctx context.Context, query string, limit int) (domain.SearchResult, error) {
 	limit = clampLimit(limit)
 	res := domain.SearchResult{
