@@ -124,29 +124,49 @@ func (c *MusicBrainzClient) LookupRelease(ctx context.Context, artist, album str
 	q.Set("fmt", "json")
 	q.Set("limit", fmt.Sprintf("%d", limit))
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/release/?"+q.Encode(), nil)
-	if err != nil {
-		return nil, fmt.Errorf("build musicbrainz request: %w", err)
-	}
-	req.Header.Set("User-Agent", c.userAgent())
-	req.Header.Set("Accept", "application/json")
+	var body []byte
+	var lastStatus int
+	for attempt := 0; attempt < 3; attempt++ {
+		if err := c.waitRateLimit(ctx); err != nil {
+			return nil, fmt.Errorf("musicbrainz rate limit wait: %w", err)
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/release/?"+q.Encode(), nil)
+		if err != nil {
+			return nil, fmt.Errorf("build musicbrainz request: %w", err)
+		}
+		req.Header.Set("User-Agent", c.userAgent())
+		req.Header.Set("Accept", "application/json")
 
-	if err := c.waitRateLimit(ctx); err != nil {
-		return nil, fmt.Errorf("musicbrainz rate limit wait: %w", err)
-	}
-
-	resp, err := c.httpClient().Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("musicbrainz lookup failed: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("musicbrainz returned HTTP %d", resp.StatusCode)
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
-	if err != nil {
-		return nil, fmt.Errorf("read musicbrainz response: %w", err)
+		resp, err := c.httpClient().Do(req)
+		if err != nil {
+			return nil, fmt.Errorf("musicbrainz lookup failed: %w", err)
+		}
+		lastStatus = resp.StatusCode
+		if resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == http.StatusTooManyRequests {
+			_ = resp.Body.Close()
+			if attempt < 2 {
+				delay := time.Duration(attempt+1) * 1500 * time.Millisecond
+				timer := time.NewTimer(delay)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return nil, ctx.Err()
+				case <-timer.C:
+				}
+				continue
+			}
+			return nil, fmt.Errorf("musicbrainz returned HTTP %d", lastStatus)
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			_ = resp.Body.Close()
+			return nil, fmt.Errorf("musicbrainz returned HTTP %d", resp.StatusCode)
+		}
+		body, err = io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+		_ = resp.Body.Close()
+		if err != nil {
+			return nil, fmt.Errorf("read musicbrainz response: %w", err)
+		}
+		break
 	}
 
 	var parsed struct {
