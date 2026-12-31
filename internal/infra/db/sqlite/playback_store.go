@@ -256,3 +256,77 @@ func (d *DB) MarkScrobbled(ctx context.Context, eventIDs []string, now time.Time
 	}
 	return tx.Commit()
 }
+
+// SmartPlaylistEntry summarizes a track ranked by user playback history.
+type SmartPlaylistEntry struct {
+	TrackID      string    `json:"track_id"`
+	Title        string    `json:"title"`
+	PlayCount    int       `json:"play_count"`
+	LastPlayedAt time.Time `json:"last_played_at"`
+}
+
+// ListRecentlyPlayed returns distinct tracks ordered by most recent play time for a user.
+func (d *DB) ListRecentlyPlayed(ctx context.Context, userID string, limit int) ([]SmartPlaylistEntry, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	rows, err := d.SQL.QueryContext(ctx,
+		`SELECT pe.track_id, t.title, COUNT(1) AS play_count, MAX(pe.started_at) AS last_played
+		 FROM playback_events pe
+		 JOIN tracks t ON t.id = pe.track_id
+		 WHERE pe.user_id = ?
+		 GROUP BY pe.track_id, t.title
+		 ORDER BY last_played DESC
+		 LIMIT ?`,
+		userID, limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := make([]SmartPlaylistEntry, 0)
+	for rows.Next() {
+		var e SmartPlaylistEntry
+		var last string
+		if err := rows.Scan(&e.TrackID, &e.Title, &e.PlayCount, &last); err != nil {
+			return nil, err
+		}
+		e.LastPlayedAt, _ = time.Parse(time.RFC3339Nano, last)
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// ListMostPlayed returns distinct tracks ordered by play count descending for a user.
+func (d *DB) ListMostPlayed(ctx context.Context, userID string, limit int) ([]SmartPlaylistEntry, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	rows, err := d.SQL.QueryContext(ctx,
+		`SELECT pe.track_id, t.title, COUNT(1) AS play_count, MAX(pe.started_at) AS last_played
+		 FROM playback_events pe
+		 JOIN tracks t ON t.id = pe.track_id
+		 WHERE pe.user_id = ?
+		 GROUP BY pe.track_id, t.title
+		 ORDER BY play_count DESC, last_played DESC
+		 LIMIT ?`,
+		userID, limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := make([]SmartPlaylistEntry, 0)
+	for rows.Next() {
+		var e SmartPlaylistEntry
+		var last string
+		if err := rows.Scan(&e.TrackID, &e.Title, &e.PlayCount, &last); err != nil {
+			return nil, err
+		}
+		e.LastPlayedAt, _ = time.Parse(time.RFC3339Nano, last)
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}

@@ -1,6 +1,7 @@
 package v1
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/enfilade-music/enfilade-server/internal/domain"
+	"github.com/enfilade-music/enfilade-server/internal/infra/db/sqlite"
 	"github.com/enfilade-music/enfilade-server/internal/playback"
 	"github.com/enfilade-music/enfilade-server/internal/port"
 )
@@ -43,6 +45,43 @@ func (p *playbackHandler) register(mux *http.ServeMux, wrap func(http.Handler) h
 
 	mux.Handle("POST /api/v1/playback/events", wrap(http.HandlerFunc(p.recordEvent)))
 	mux.Handle("GET /api/v1/playback/history", wrap(http.HandlerFunc(p.listHistory)))
+	mux.Handle("GET /api/v1/playlists/smart/recently-played", wrap(http.HandlerFunc(p.recentlyPlayed)))
+	mux.Handle("GET /api/v1/playlists/smart/most-played", wrap(http.HandlerFunc(p.mostPlayed)))
+}
+
+type smartPlaylistStore interface {
+	ListRecentlyPlayed(ctx context.Context, userID string, limit int) ([]sqlite.SmartPlaylistEntry, error)
+	ListMostPlayed(ctx context.Context, userID string, limit int) ([]sqlite.SmartPlaylistEntry, error)
+}
+
+func (p *playbackHandler) recentlyPlayed(w http.ResponseWriter, r *http.Request) {
+	id, _ := authIdentityFromContext(r.Context())
+	sp, ok := p.store.(smartPlaylistStore)
+	if !ok {
+		writeJSON(w, http.StatusOK, map[string]any{"items": []any{}})
+		return
+	}
+	items, err := sp.ListRecentlyPlayed(r.Context(), id.UserID, queryLimit(r))
+	if err != nil {
+		writeInternal(w, r)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (p *playbackHandler) mostPlayed(w http.ResponseWriter, r *http.Request) {
+	id, _ := authIdentityFromContext(r.Context())
+	sp, ok := p.store.(smartPlaylistStore)
+	if !ok {
+		writeJSON(w, http.StatusOK, map[string]any{"items": []any{}})
+		return
+	}
+	items, err := sp.ListMostPlayed(r.Context(), id.UserID, queryLimit(r))
+	if err != nil {
+		writeInternal(w, r)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
 func (p *playbackHandler) streamInfo(w http.ResponseWriter, r *http.Request) {
