@@ -198,3 +198,61 @@ func (d *DB) ListPlaybackHistory(ctx context.Context, userID, cursor string, lim
 	}
 	return buildPage(items, limit, func(e domain.PlaybackEvent) string { return e.ID }), rows.Err()
 }
+
+// ListPendingScrobbles returns oldest-first playback events not yet submitted to Last.fm.
+func (d *DB) ListPendingScrobbles(ctx context.Context, userID string, limit int) ([]domain.PlaybackEvent, error) {
+	if limit <= 0 || limit > 50 {
+		limit = 50
+	}
+	rows, err := d.SQL.QueryContext(ctx,
+		`SELECT id, user_id, device_id, track_id, COALESCE(music_file_id,''), started_at, played_ms, completed, position_ms
+		 FROM playback_events
+		 WHERE user_id = ? AND lastfm_scrobbled_at IS NULL
+		 ORDER BY started_at ASC LIMIT ?`,
+		userID, limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	items := make([]domain.PlaybackEvent, 0)
+	for rows.Next() {
+		var ev domain.PlaybackEvent
+		var started string
+		var comp int
+		if err := rows.Scan(&ev.ID, &ev.UserID, &ev.DeviceID, &ev.TrackID, &ev.MusicFileID, &started, &ev.PlayedMS, &comp, &ev.PositionMS); err != nil {
+			return nil, err
+		}
+		ev.StartedAt, _ = time.Parse(time.RFC3339Nano, started)
+		ev.Completed = comp != 0
+		items = append(items, ev)
+	}
+	return items, rows.Err()
+}
+
+// MarkScrobbled records the Last.fm submission timestamp for the given playback event IDs.
+func (d *DB) MarkScrobbled(ctx context.Context, eventIDs []string, now time.Time) error {
+	if len(eventIDs) == 0 {
+		return nil
+	}
+	ts := now.UTC().Format(time.RFC3339Nano)
+	tx, err := d.SQL.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	stmt, err := tx.PrepareContext(ctx, `UPDATE playback_events SET lastfm_scrobbled_at = ? WHERE id = ?`)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = stmt.Close() }()
+
+	for _, id := range eventIDs {
+		if _, err := stmt.ExecContext(ctx, ts, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}

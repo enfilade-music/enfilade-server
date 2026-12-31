@@ -429,6 +429,7 @@ func (p *playbackHandler) recordEvent(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		TrackID     string `json:"track_id"`
 		MusicFileID string `json:"music_file_id"`
+		StartedAt   string `json:"started_at"`
 		PlayedMS    int64  `json:"played_ms"`
 		Completed   bool   `json:"completed"`
 		PositionMS  int64  `json:"position_ms"`
@@ -442,13 +443,21 @@ func (p *playbackHandler) recordEvent(w http.ResponseWriter, r *http.Request) {
 		writeInternal(w, r)
 		return
 	}
+	startedAt := time.Now().UTC()
+	if strings.TrimSpace(req.StartedAt) != "" {
+		if parsed, parseErr := time.Parse(time.RFC3339Nano, req.StartedAt); parseErr == nil {
+			startedAt = parsed.UTC()
+		} else if parsed, parseErr := time.Parse(time.RFC3339, req.StartedAt); parseErr == nil {
+			startedAt = parsed.UTC()
+		}
+	}
 	ev := domain.PlaybackEvent{
 		ID:          evID,
 		UserID:      id.UserID,
 		DeviceID:    id.DeviceID,
 		TrackID:     req.TrackID,
 		MusicFileID: req.MusicFileID,
-		StartedAt:   time.Now().UTC(),
+		StartedAt:   startedAt,
 		PlayedMS:    req.PlayedMS,
 		Completed:   req.Completed,
 		PositionMS:  req.PositionMS,
