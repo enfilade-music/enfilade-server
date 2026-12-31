@@ -53,6 +53,107 @@ func (a *authHandler) register(mux *http.ServeMux) {
 	mux.Handle("POST /api/v1/auth/logout", a.requireAuth(http.HandlerFunc(a.handleLogout)))
 	mux.Handle("GET /api/v1/devices", a.requireAuth(http.HandlerFunc(a.handleListDevices)))
 	mux.Handle("DELETE /api/v1/devices/{id}", a.requireAuth(http.HandlerFunc(a.handleRevokeDevice)))
+	mux.Handle("GET /api/v1/users/me", a.requireAuth(http.HandlerFunc(a.handleMe)))
+	mux.Handle("POST /api/v1/users", a.requireAuth(http.HandlerFunc(a.handleCreateUser)))
+}
+
+func requireAdmin(w http.ResponseWriter, r *http.Request) bool {
+	ident, ok := authIdentityFromContext(r.Context())
+	if !ok {
+		writeUnauthorized(w, r, "Authentication required.")
+		return false
+	}
+	if ident.Role != "admin" {
+		writeProblem(w, r, ProblemDetails{
+			Type:   "https://enfilade.org/errors/forbidden",
+			Title:  "Forbidden",
+			Status: http.StatusForbidden,
+			Detail: "Admin role required.",
+			Code:   "FORBIDDEN",
+		})
+		return false
+	}
+	return true
+}
+
+func (a *authHandler) handleMe(w http.ResponseWriter, r *http.Request) {
+	ident, ok := authIdentityFromContext(r.Context())
+	if !ok {
+		writeUnauthorized(w, r, "Authentication required.")
+		return
+	}
+	user, err := a.store.GetUserByID(r.Context(), ident.UserID)
+	if err != nil {
+		writeUnauthorized(w, r, "User not found.")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"id":       user.ID,
+		"username": user.Username,
+		"role":     user.Role,
+	})
+}
+
+func (a *authHandler) handleCreateUser(w http.ResponseWriter, r *http.Request) {
+	if !requireAdmin(w, r) {
+		return
+	}
+	var req struct {
+		Username string `json:"username"`
+		Password string `json:"password"`
+		Role     string `json:"role"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<14)).Decode(&req); err != nil {
+		writeValidation(w, r, "Invalid user payload.")
+		return
+	}
+	req.Username = strings.TrimSpace(req.Username)
+	if req.Username == "" || len(req.Password) < 8 {
+		writeValidation(w, r, "username is required and password must be at least 8 characters.")
+		return
+	}
+	role := strings.ToLower(strings.TrimSpace(req.Role))
+	if role == "" {
+		role = "member"
+	}
+	if role != "admin" && role != "member" {
+		writeValidation(w, r, "role must be 'admin' or 'member'.")
+		return
+	}
+	hash, err := a.hasher.Hash(req.Password)
+	if err != nil {
+		writeInternal(w, r)
+		return
+	}
+	uid, err := domain.NewID()
+	if err != nil {
+		writeInternal(w, r)
+		return
+	}
+	now := time.Now().UTC()
+	u := domain.User{
+		ID:           uid,
+		Username:     req.Username,
+		PasswordHash: hash,
+		Role:         role,
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}
+	if err := a.store.CreateUser(r.Context(), u); err != nil {
+		writeProblem(w, r, ProblemDetails{
+			Type:   "https://enfilade.org/errors/conflict",
+			Title:  "User creation failed",
+			Status: http.StatusConflict,
+			Detail: "Username may already exist.",
+			Code:   "CONFLICT",
+		})
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"id":       u.ID,
+		"username": u.Username,
+		"role":     u.Role,
+	})
 }
 
 func (a *authHandler) allow(r *http.Request, key string) bool {

@@ -110,6 +110,9 @@ type createStorageRequest struct {
 }
 
 func (c *catalogHandler) createStorageLocation(w http.ResponseWriter, r *http.Request) {
+	if !requireAdmin(w, r) {
+		return
+	}
 	var req createStorageRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil {
 		writeValidation(w, r, "Invalid request body.")
@@ -212,6 +215,9 @@ func (c *catalogHandler) createStorageLocation(w http.ResponseWriter, r *http.Re
 }
 
 func (c *catalogHandler) testStorageLocation(w http.ResponseWriter, r *http.Request) {
+	if !requireAdmin(w, r) {
+		return
+	}
 	loc, err := c.store.GetStorageLocation(r.Context(), r.PathValue("id"))
 	if err != nil {
 		handleCatalogErr(w, r, err)
@@ -268,6 +274,9 @@ func (c *catalogHandler) getStorageLocation(w http.ResponseWriter, r *http.Reque
 }
 
 func (c *catalogHandler) scanStorageLocation(w http.ResponseWriter, r *http.Request) {
+	if !requireAdmin(w, r) {
+		return
+	}
 	loc, err := c.store.GetStorageLocation(r.Context(), r.PathValue("id"))
 	if err != nil {
 		handleCatalogErr(w, r, err)
@@ -340,6 +349,9 @@ func (c *catalogHandler) getTrack(w http.ResponseWriter, r *http.Request) {
 }
 
 func (c *catalogHandler) updateTrackOverrides(w http.ResponseWriter, r *http.Request) {
+	if !requireAdmin(w, r) {
+		return
+	}
 	var ov domain.TrackOverrides
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<14)).Decode(&ov); err != nil {
 		writeValidation(w, r, "Invalid overrides payload.")
