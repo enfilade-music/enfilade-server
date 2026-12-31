@@ -147,6 +147,15 @@ func (c *catalogHandler) fetchAlbumArtwork(w http.ResponseWriter, r *http.Reques
 			matchedMBID = m.MBID
 			break
 		}
+		if m.ReleaseGroupMBID != "" {
+			data, ct, fetchErr = c.musicBrainz.FetchReleaseGroupCoverArt(r.Context(), m.ReleaseGroupMBID)
+			if fetchErr == nil && len(data) > 0 {
+				imgData = data
+				imgMime = ct
+				matchedMBID = m.ReleaseGroupMBID
+				break
+			}
+		}
 	}
 	if len(imgData) == 0 {
 		writeProblem(w, r, ProblemDetails{

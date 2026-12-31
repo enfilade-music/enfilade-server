@@ -24,12 +24,13 @@ const (
 
 // ReleaseMatch holds normalized release metadata returned by MusicBrainz WS/2.
 type ReleaseMatch struct {
-	MBID    string `json:"mbid"`
-	Title   string `json:"title"`
-	Artist  string `json:"artist"`
-	Date    string `json:"date,omitempty"`
-	Country string `json:"country,omitempty"`
-	Score   int    `json:"score"`
+	MBID             string `json:"mbid"`
+	ReleaseGroupMBID string `json:"release_group_mbid,omitempty"`
+	Title            string `json:"title"`
+	Artist           string `json:"artist"`
+	Date             string `json:"date,omitempty"`
+	Country          string `json:"country,omitempty"`
+	Score            int    `json:"score"`
 }
 
 // MusicBrainzClient is an opt-in HTTP client for MusicBrainz and Cover Art Archive.
@@ -96,6 +97,15 @@ func (c *MusicBrainzClient) CoverArtURL(releaseMBID string) string {
 		base = DefaultCoverArtBaseURL
 	}
 	return fmt.Sprintf("%s/release/%s/front-500", base, url.PathEscape(strings.TrimSpace(releaseMBID)))
+}
+
+// ReleaseGroupCoverArtURL builds the Cover Art Archive front-500 URL for a release-group MBID.
+func (c *MusicBrainzClient) ReleaseGroupCoverArtURL(releaseGroupMBID string) string {
+	base := strings.TrimRight(c.CoverArtBaseURL, "/")
+	if base == "" {
+		base = DefaultCoverArtBaseURL
+	}
+	return fmt.Sprintf("%s/release-group/%s/front-500", base, url.PathEscape(strings.TrimSpace(releaseGroupMBID)))
 }
 
 // LookupRelease searches MusicBrainz WS/2 for matching releases by artist and album title.
@@ -176,6 +186,9 @@ func (c *MusicBrainzClient) LookupRelease(ctx context.Context, artist, album str
 			Date         string `json:"date"`
 			Country      string `json:"country"`
 			Score        int    `json:"score"`
+			ReleaseGroup struct {
+				ID string `json:"id"`
+			} `json:"release-group"`
 			ArtistCredit []struct {
 				Name string `json:"name"`
 			} `json:"artist-credit"`
@@ -194,23 +207,36 @@ func (c *MusicBrainzClient) LookupRelease(ctx context.Context, artist, album str
 			}
 		}
 		matches = append(matches, ReleaseMatch{
-			MBID:    rel.ID,
-			Title:   rel.Title,
-			Artist:  strings.Join(artists, ", "),
-			Date:    rel.Date,
-			Country: rel.Country,
-			Score:   rel.Score,
+			MBID:             rel.ID,
+			ReleaseGroupMBID: rel.ReleaseGroup.ID,
+			Title:            rel.Title,
+			Artist:           strings.Join(artists, ", "),
+			Date:             rel.Date,
+			Country:          rel.Country,
+			Score:            rel.Score,
 		})
 	}
 	return matches, nil
 }
 
-// FetchCoverArt downloads the front-500 cover image from Cover Art Archive (capped at 5 MiB).
+// FetchCoverArt downloads the front-500 cover image for a release MBID (capped at 5 MiB).
 func (c *MusicBrainzClient) FetchCoverArt(ctx context.Context, releaseMBID string) ([]byte, string, error) {
 	if strings.TrimSpace(releaseMBID) == "" {
 		return nil, "", fmt.Errorf("release MBID is required")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.CoverArtURL(releaseMBID), nil)
+	return c.fetchImage(ctx, c.CoverArtURL(releaseMBID))
+}
+
+// FetchReleaseGroupCoverArt downloads the front-500 cover image for a release-group MBID.
+func (c *MusicBrainzClient) FetchReleaseGroupCoverArt(ctx context.Context, releaseGroupMBID string) ([]byte, string, error) {
+	if strings.TrimSpace(releaseGroupMBID) == "" {
+		return nil, "", fmt.Errorf("release-group MBID is required")
+	}
+	return c.fetchImage(ctx, c.ReleaseGroupCoverArtURL(releaseGroupMBID))
+}
+
+func (c *MusicBrainzClient) fetchImage(ctx context.Context, imgURL string) ([]byte, string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, imgURL, nil)
 	if err != nil {
 		return nil, "", fmt.Errorf("build cover art request: %w", err)
 	}
