@@ -13,6 +13,7 @@ import (
 	"github.com/enfilade-music/enfilade-server/internal/infra/auth"
 	"github.com/enfilade-music/enfilade-server/internal/infra/cache"
 	"github.com/enfilade-music/enfilade-server/internal/infra/crypto"
+	"github.com/enfilade-music/enfilade-server/internal/metadata"
 	"github.com/enfilade-music/enfilade-server/internal/playback"
 	"github.com/enfilade-music/enfilade-server/internal/port"
 )
@@ -35,6 +36,7 @@ type ServerOptions struct {
 	Scanner       *app.Scanner
 	ArtworkCache  *cache.ArtworkCache
 	SecretBox     *crypto.Box
+	MusicBrainz   *metadata.MusicBrainzClient
 	PlaybackStore port.PlaybackStore
 	StreamSigner  *playback.StreamTokenSigner
 	Transcoder    port.Transcoder
@@ -63,6 +65,7 @@ func NewHandler(opts ServerOptions) http.Handler {
 			scanner:      opts.Scanner,
 			artworkCache: opts.ArtworkCache,
 			secretBox:    opts.SecretBox,
+			musicBrainz:  opts.MusicBrainz,
 			openProvider: opts.OpenProvider,
 		}).register(mux, authMiddleware)
 	}
@@ -124,6 +127,7 @@ func NewHandler(opts ServerOptions) http.Handler {
 			"features": map[string]bool{
 				"transcoding": opts.Transcoder != nil,
 				"subsonic":    opts.SubsonicEnabled,
+				"musicbrainz": opts.MusicBrainz != nil,
 			},
 		})
 	})

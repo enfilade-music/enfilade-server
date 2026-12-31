@@ -13,6 +13,7 @@ import (
 	"github.com/enfilade-music/enfilade-server/internal/domain"
 	"github.com/enfilade-music/enfilade-server/internal/infra/cache"
 	"github.com/enfilade-music/enfilade-server/internal/infra/crypto"
+	"github.com/enfilade-music/enfilade-server/internal/metadata"
 	"github.com/enfilade-music/enfilade-server/internal/port"
 )
 
@@ -21,6 +22,7 @@ type catalogHandler struct {
 	scanner      *app.Scanner
 	artworkCache *cache.ArtworkCache
 	secretBox    *crypto.Box
+	musicBrainz  *metadata.MusicBrainzClient
 	openProvider func(loc domain.StorageLocation) (port.StorageProvider, error)
 }
 
@@ -42,6 +44,39 @@ func (c *catalogHandler) register(mux *http.ServeMux, wrap func(http.Handler) ht
 	mux.Handle("GET /api/v1/artwork/{id}", wrap(http.HandlerFunc(c.getArtwork)))
 	mux.Handle("GET /api/v1/jobs", wrap(http.HandlerFunc(c.listJobs)))
 	mux.Handle("GET /api/v1/jobs/{id}", wrap(http.HandlerFunc(c.getJob)))
+	mux.Handle("GET /api/v1/metadata/musicbrainz/releases", wrap(http.HandlerFunc(c.lookupMusicBrainzReleases)))
+}
+
+func (c *catalogHandler) lookupMusicBrainzReleases(w http.ResponseWriter, r *http.Request) {
+	if c.musicBrainz == nil {
+		writeProblem(w, r, ProblemDetails{
+			Type:   "https://enfilade.org/errors/disabled",
+			Title:  "MusicBrainz enrichment is disabled",
+			Status: http.StatusServiceUnavailable,
+			Detail: "Set ENFILADE_MUSICBRAINZ_ENABLED=true to enable opt-in release lookup.",
+			Code:   "FEATURE_DISABLED",
+		})
+		return
+	}
+	album := strings.TrimSpace(r.URL.Query().Get("album"))
+	if album == "" {
+		writeValidation(w, r, "album query parameter is required.")
+		return
+	}
+	artist := strings.TrimSpace(r.URL.Query().Get("artist"))
+	matches, err := c.musicBrainz.LookupRelease(r.Context(), artist, album, queryLimit(r))
+	if err != nil {
+		writeProblem(w, r, ProblemDetails{
+			Type:      "https://enfilade.org/errors/upstream",
+			Title:     "MusicBrainz lookup failed",
+			Status:    http.StatusBadGateway,
+			Detail:    err.Error(),
+			Code:      "UPSTREAM_ERROR",
+			Retryable: true,
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": matches})
 }
 
 func (c *catalogHandler) listStorageLocations(w http.ResponseWriter, r *http.Request) {

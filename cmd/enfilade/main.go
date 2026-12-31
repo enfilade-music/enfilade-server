@@ -19,6 +19,7 @@ import (
 	"github.com/enfilade-music/enfilade-server/internal/infra/crypto"
 	"github.com/enfilade-music/enfilade-server/internal/infra/db/sqlite"
 	"github.com/enfilade-music/enfilade-server/internal/infra/logging"
+	"github.com/enfilade-music/enfilade-server/internal/metadata"
 	"github.com/enfilade-music/enfilade-server/internal/metadata/ffprobe"
 	"github.com/enfilade-music/enfilade-server/internal/playback"
 	"github.com/enfilade-music/enfilade-server/internal/port"
@@ -132,6 +133,11 @@ func run() error {
 	}
 	transcoder := playback.NewFFmpegTranscoder(2)
 
+	var mbClient *metadata.MusicBrainzClient
+	if cfg.MusicBrainzEnabled {
+		mbClient = &metadata.MusicBrainzClient{}
+	}
+
 	srv := &http.Server{
 		Addr: cfg.ListenAddr,
 		Handler: v1.NewHandler(v1.ServerOptions{
@@ -146,6 +152,7 @@ func run() error {
 			Scanner:       scanner,
 			ArtworkCache:  artCache,
 			SecretBox:     secretBox,
+			MusicBrainz:   mbClient,
 			PlaybackStore: db,
 			StreamSigner:  signer,
 			Transcoder:    transcoder,
