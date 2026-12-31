@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestMusicBrainzLookupAndCoverArt(t *testing.T) {
@@ -52,5 +53,28 @@ func TestMusicBrainzLookupAndCoverArt(t *testing.T) {
 	}
 	if ct != "image/jpeg" || len(data) != 4 {
 		t.Fatalf("unexpected cover art response: ct=%q len=%d", ct, len(data))
+	}
+}
+
+func TestMusicBrainzRateLimiterSpacesRequests(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"releases":[]}`))
+	}))
+	defer srv.Close()
+
+	client := &MusicBrainzClient{
+		BaseURL:     srv.URL,
+		MinInterval: 60 * time.Millisecond,
+	}
+	start := time.Now()
+	if _, err := client.LookupRelease(context.Background(), "Artist", "Album", 1); err != nil {
+		t.Fatalf("first lookup: %v", err)
+	}
+	if _, err := client.LookupRelease(context.Background(), "Artist", "Album", 1); err != nil {
+		t.Fatalf("second lookup: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed < 50*time.Millisecond {
+		t.Fatalf("expected rate limiter to delay second request, elapsed=%v", elapsed)
 	}
 }

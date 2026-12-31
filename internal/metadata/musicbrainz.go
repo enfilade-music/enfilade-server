@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -33,11 +34,45 @@ type ReleaseMatch struct {
 
 // MusicBrainzClient is an opt-in HTTP client for MusicBrainz and Cover Art Archive.
 // Zero outbound requests are made unless LookupRelease or FetchCoverArt is explicitly called.
+// LookupRelease enforces MusicBrainz's rate limit (~1 request/second) via MinInterval.
 type MusicBrainzClient struct {
 	BaseURL         string
 	CoverArtBaseURL string
 	UserAgent       string
 	HTTPClient      *http.Client
+	MinInterval     time.Duration // defaults to 1s if zero; set negative to disable in tests
+
+	mu          sync.Mutex
+	lastRequest time.Time
+}
+
+func (c *MusicBrainzClient) waitRateLimit(ctx context.Context) error {
+	interval := c.MinInterval
+	if interval == 0 {
+		interval = time.Second
+	}
+	if interval < 0 {
+		return nil
+	}
+	c.mu.Lock()
+	now := time.Now()
+	wait := interval - now.Sub(c.lastRequest)
+	if c.lastRequest.IsZero() || wait <= 0 {
+		c.lastRequest = now
+		c.mu.Unlock()
+		return nil
+	}
+	c.lastRequest = now.Add(wait)
+	c.mu.Unlock()
+
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 func (c *MusicBrainzClient) httpClient() *http.Client {
@@ -95,6 +130,10 @@ func (c *MusicBrainzClient) LookupRelease(ctx context.Context, artist, album str
 	}
 	req.Header.Set("User-Agent", c.userAgent())
 	req.Header.Set("Accept", "application/json")
+
+	if err := c.waitRateLimit(ctx); err != nil {
+		return nil, fmt.Errorf("musicbrainz rate limit wait: %w", err)
+	}
 
 	resp, err := c.httpClient().Do(req)
 	if err != nil {
