@@ -105,9 +105,14 @@ func NewHandler(opts ServerOptions) http.Handler {
 
 	if opts.SubsonicEnabled {
 		mux.Handle("/rest/", (&subsonic.Handler{
-			Catalog:  opts.CatalogStore,
-			Playback: opts.PlaybackStore,
-			Version:  opts.Version,
+			Catalog:      opts.CatalogStore,
+			Playback:     opts.PlaybackStore,
+			AuthStore:    opts.AuthStore,
+			Hasher:       opts.Hasher,
+			ArtworkCache: opts.ArtworkCache,
+			OpenLocal:    opts.OpenLocal,
+			OpenProvider: opts.OpenProvider,
+			Version:      opts.Version,
 		}).Routes())
 	}
 

@@ -1,13 +1,21 @@
 package subsonic
 
 import (
+	"context"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/xml"
+	"fmt"
+	"io"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode"
 
+	"github.com/enfilade-music/enfilade-server/internal/domain"
+	"github.com/enfilade-music/enfilade-server/internal/infra/cache"
+	"github.com/enfilade-music/enfilade-server/internal/playback"
 	"github.com/enfilade-music/enfilade-server/internal/port"
 )
 
@@ -18,15 +26,24 @@ const (
 	ServerType = "enfilade"
 )
 
+type ctxKey string
+
+const userIDCtxKey ctxKey = "subsonic_user_id"
+
 // Handler serves an optional Subsonic/OpenSubsonic compatibility layer over /rest/.
 // It is disabled by default and never logs credentials or query tokens.
 type Handler struct {
-	Catalog  port.CatalogStore
-	Playback port.PlaybackStore
-	Version  string
+	Catalog      port.CatalogStore
+	Playback     port.PlaybackStore
+	AuthStore    port.AuthStore
+	Hasher       port.PasswordHasher
+	ArtworkCache *cache.ArtworkCache
+	OpenLocal    func(root string) (port.StorageProvider, error)
+	OpenProvider func(loc domain.StorageLocation) (port.StorageProvider, error)
+	Version      string
 }
 
-// NewHandler returns an opt-in Subsonic HTTP mux covering read-only catalog discovery endpoints.
+// Routes returns an opt-in Subsonic HTTP handler covering catalog discovery, cover art, and direct streaming.
 func (h *Handler) Routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /rest/ping", h.ping)
@@ -39,7 +56,55 @@ func (h *Handler) Routes() http.Handler {
 	mux.HandleFunc("GET /rest/getAlbum.view", h.getAlbum)
 	mux.HandleFunc("GET /rest/getPlaylists", h.getPlaylists)
 	mux.HandleFunc("GET /rest/getPlaylists.view", h.getPlaylists)
-	return mux
+	mux.HandleFunc("GET /rest/getCoverArt", h.getCoverArt)
+	mux.HandleFunc("GET /rest/getCoverArt.view", h.getCoverArt)
+	mux.HandleFunc("GET /rest/stream", h.stream)
+	mux.HandleFunc("GET /rest/stream.view", h.stream)
+	return h.requireAuth(mux)
+}
+
+func decodeSubsonicPassword(raw string) string {
+	if strings.HasPrefix(strings.ToLower(raw), "enc:") {
+		if b, err := hex.DecodeString(raw[4:]); err == nil {
+			return string(b)
+		}
+	}
+	return raw
+}
+
+func (h *Handler) requireAuth(next http.Handler) http.Handler {
+	if h.AuthStore == nil || h.Hasher == nil {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		username := strings.TrimSpace(q.Get("u"))
+		if username == "" {
+			h.writeErr(w, r, 10, "missing required parameter u")
+			return
+		}
+		if q.Get("p") == "" && (q.Get("t") != "" || q.Get("s") != "") {
+			h.writeErr(w, r, 40, "token auth unsupported with Argon2id hashes; use password auth over HTTPS")
+			return
+		}
+		pass := decodeSubsonicPassword(q.Get("p"))
+		if pass == "" {
+			h.writeErr(w, r, 10, "missing required parameter p")
+			return
+		}
+		user, err := h.AuthStore.GetUserByUsername(r.Context(), username)
+		if err != nil {
+			h.writeErr(w, r, 40, "wrong username or password")
+			return
+		}
+		ok, err := h.Hasher.Verify(pass, user.PasswordHash)
+		if err != nil || !ok {
+			h.writeErr(w, r, 40, "wrong username or password")
+			return
+		}
+		ctx := context.WithValue(r.Context(), userIDCtxKey, user.ID)
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
 }
 
 type xmlResponse struct {
@@ -301,7 +366,10 @@ func (h *Handler) getPlaylists(w http.ResponseWriter, r *http.Request) {
 		h.write(w, r, resp)
 		return
 	}
-	userID := strings.TrimSpace(r.URL.Query().Get("u"))
+	userID, _ := r.Context().Value(userIDCtxKey).(string)
+	if userID == "" {
+		userID = strings.TrimSpace(r.URL.Query().Get("u"))
+	}
 	items, err := h.Playback.ListPlaylists(r.Context(), userID)
 	if err != nil {
 		h.writeErr(w, r, 0, "failed to load playlists")
@@ -318,4 +386,115 @@ func (h *Handler) getPlaylists(w http.ResponseWriter, r *http.Request) {
 	resp := h.baseResponse()
 	resp.Playlists = &xmlPlaylists{Playlist: out}
 	h.write(w, r, resp)
+}
+
+func (h *Handler) getCoverArt(w http.ResponseWriter, r *http.Request) {
+	if h.Catalog == nil || h.ArtworkCache == nil {
+		h.writeErr(w, r, 70, "artwork not available")
+		return
+	}
+	id := strings.TrimSpace(r.URL.Query().Get("id"))
+	if id == "" {
+		h.writeErr(w, r, 10, "missing id parameter")
+		return
+	}
+	aw, err := h.Catalog.GetArtwork(r.Context(), id)
+	if err != nil || aw.StorageRef == "" {
+		h.writeErr(w, r, 70, "artwork not found")
+		return
+	}
+	data, err := h.ArtworkCache.Get(aw.StorageRef)
+	if err != nil {
+		h.writeErr(w, r, 70, "artwork not found")
+		return
+	}
+	ct := aw.MimeType
+	if ct == "" {
+		ct = "image/jpeg"
+	}
+	w.Header().Set("Content-Type", ct)
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
+}
+
+func (h *Handler) stream(w http.ResponseWriter, r *http.Request) {
+	if h.Catalog == nil {
+		h.writeErr(w, r, 0, "catalog unavailable")
+		return
+	}
+	id := strings.TrimSpace(r.URL.Query().Get("id"))
+	if id == "" {
+		h.writeErr(w, r, 10, "missing id parameter")
+		return
+	}
+	ctx := r.Context()
+	tr, err := h.Catalog.GetTrackDetail(ctx, id)
+	if err != nil {
+		h.writeErr(w, r, 70, "song not found")
+		return
+	}
+	var chosen *domain.MusicFile
+	for i := range tr.Files {
+		if tr.Files[i].Status == "active" {
+			chosen = &tr.Files[i]
+			break
+		}
+	}
+	if chosen == nil {
+		h.writeErr(w, r, 70, "no active file")
+		return
+	}
+	loc, err := h.Catalog.GetStorageLocation(ctx, chosen.StorageLocationID)
+	if err != nil {
+		h.writeErr(w, r, 0, "storage unavailable")
+		return
+	}
+	var provider port.StorageProvider
+	switch {
+	case h.OpenProvider != nil:
+		provider, err = h.OpenProvider(loc)
+	case loc.ProviderType == "local" && h.OpenLocal != nil:
+		var cfg domain.LocalStorageConfig
+		if err = json.Unmarshal([]byte(loc.ConfigJSON), &cfg); err == nil && cfg.Path != "" {
+			provider, err = h.OpenLocal(cfg.Path)
+		}
+	default:
+		err = domain.ErrUnavailable
+	}
+	if err != nil {
+		h.writeErr(w, r, 0, "storage unavailable")
+		return
+	}
+	defer func() { _ = provider.Close() }()
+
+	meta, err := provider.Stat(ctx, chosen.ObjectKey)
+	if err != nil {
+		h.writeErr(w, r, 0, "file unavailable")
+		return
+	}
+	rng, err := playback.ParseSingleRange(r.Header.Get("Range"), meta.Size)
+	if err != nil {
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", meta.Size))
+		w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+		return
+	}
+	opened, err := provider.Open(ctx, chosen.ObjectKey, rng)
+	if err != nil {
+		h.writeErr(w, r, 0, "file unavailable")
+		return
+	}
+	defer func() { _ = opened.Body.Close() }()
+
+	w.Header().Set("Content-Type", opened.ContentType)
+	w.Header().Set("Accept-Ranges", "bytes")
+	if opened.Partial {
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", opened.RangeStart, opened.RangeEnd, opened.Size))
+		w.Header().Set("Content-Length", strconv.FormatInt(opened.RangeEnd-opened.RangeStart+1, 10))
+		w.WriteHeader(http.StatusPartialContent)
+	} else {
+		w.Header().Set("Content-Length", strconv.FormatInt(opened.Size, 10))
+		w.WriteHeader(http.StatusOK)
+	}
+	_, _ = io.Copy(w, opened.Body)
 }

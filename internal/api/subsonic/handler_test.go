@@ -102,3 +102,49 @@ func TestGetAlbumReturnsOrderedSongs(t *testing.T) {
 		t.Fatalf("unexpected getAlbum response: %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+type stubAuth struct {
+	port.AuthStore
+	user domain.User
+}
+
+func (s *stubAuth) GetUserByUsername(_ context.Context, username string) (domain.User, error) {
+	if username == s.user.Username {
+		return s.user, nil
+	}
+	return domain.User{}, domain.ErrNotFound
+}
+
+type stubHasher struct{ port.PasswordHasher }
+
+func (stubHasher) Verify(password, hash string) (bool, error) {
+	return "hash:"+password == hash, nil
+}
+
+func TestSubsonicAuthSupportsEncHexAndRejectsTokenAuth(t *testing.T) {
+	h := (&Handler{
+		AuthStore: &stubAuth{user: domain.User{ID: "u1", Username: "admin", PasswordHash: "hash:s3cr3t"}},
+		Hasher:    stubHasher{},
+	}).Routes()
+
+	// Missing credentials -> error code 10.
+	rec1 := httptest.NewRecorder()
+	h.ServeHTTP(rec1, httptest.NewRequest(http.MethodGet, "/rest/ping?f=json", nil))
+	if !strings.Contains(rec1.Body.String(), `"code":10`) {
+		t.Fatalf("expected error code 10, got %s", rec1.Body.String())
+	}
+
+	// Token auth rejected with Argon2id hashes -> error code 40.
+	rec2 := httptest.NewRecorder()
+	h.ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/rest/ping?u=admin&t=abc&s=xyz&f=json", nil))
+	if !strings.Contains(rec2.Body.String(), `"code":40`) {
+		t.Fatalf("expected error code 40 for token auth, got %s", rec2.Body.String())
+	}
+
+	// enc:<hex> ("s3cr3t" = 733363723374) -> ok.
+	rec3 := httptest.NewRecorder()
+	h.ServeHTTP(rec3, httptest.NewRequest(http.MethodGet, "/rest/ping?u=admin&p=enc:733363723374&f=json", nil))
+	if !strings.Contains(rec3.Body.String(), `"status":"ok"`) {
+		t.Fatalf("expected ok for enc: password, got %s", rec3.Body.String())
+	}
+}
