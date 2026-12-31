@@ -19,6 +19,7 @@ type Config struct {
 	AdminUsername   string
 	AdminPassword   string
 	CORSOrigins     []string
+	SubsonicEnabled bool
 	ShutdownTimeout time.Duration
 	Version         string
 }
@@ -35,6 +36,7 @@ func Load() (Config, error) {
 		MasterKeyFile:   os.Getenv("ENFILADE_MASTER_KEY_FILE"),
 		AdminUsername:   os.Getenv("ENFILADE_ADMIN_USERNAME"),
 		AdminPassword:   os.Getenv("ENFILADE_ADMIN_PASSWORD"),
+		SubsonicEnabled: strings.EqualFold(envOr("ENFILADE_SUBSONIC_ENABLED", "false"), "true"),
 		ShutdownTimeout: 10 * time.Second,
 		Version:         envOr("ENFILADE_VERSION", "0.1.0-dev"),
 	}

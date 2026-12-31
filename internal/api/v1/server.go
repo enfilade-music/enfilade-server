@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/enfilade-music/enfilade-server/internal/api/subsonic"
 	"github.com/enfilade-music/enfilade-server/internal/app"
 	"github.com/enfilade-music/enfilade-server/internal/domain"
 	"github.com/enfilade-music/enfilade-server/internal/infra/auth"
@@ -24,8 +25,9 @@ const requestIDKey ctxKey = "request_id"
 type ServerOptions struct {
 	Version       string
 	Logger        *slog.Logger
-	CORSOrigins   []string
-	Readiness     port.ReadinessChecker
+	CORSOrigins     []string
+	SubsonicEnabled bool
+	Readiness       port.ReadinessChecker
 	AuthStore     port.AuthStore
 	Hasher        port.PasswordHasher
 	Limiter       *auth.RateLimiter
@@ -101,6 +103,14 @@ func NewHandler(opts ServerOptions) http.Handler {
 		})
 	})
 
+	if opts.SubsonicEnabled {
+		mux.Handle("/rest/", (&subsonic.Handler{
+			Catalog:  opts.CatalogStore,
+			Playback: opts.PlaybackStore,
+			Version:  opts.Version,
+		}).Routes())
+	}
+
 	mux.HandleFunc("GET /api/v1/server/info", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"name":         "enfilade-server",
@@ -108,7 +118,7 @@ func NewHandler(opts ServerOptions) http.Handler {
 			"api_versions": []string{"v1"},
 			"features": map[string]bool{
 				"transcoding": opts.Transcoder != nil,
-				"subsonic":    false,
+				"subsonic":    opts.SubsonicEnabled,
 			},
 		})
 	})

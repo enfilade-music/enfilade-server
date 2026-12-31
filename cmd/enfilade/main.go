@@ -136,9 +136,10 @@ func run() error {
 		Addr: cfg.ListenAddr,
 		Handler: v1.NewHandler(v1.ServerOptions{
 			Version:       cfg.Version,
-			Logger:        logger,
-			CORSOrigins:   cfg.CORSOrigins,
-			Readiness:     db,
+			Logger:          logger,
+			CORSOrigins:     cfg.CORSOrigins,
+			SubsonicEnabled: cfg.SubsonicEnabled,
+			Readiness:       db,
 			AuthStore:     db,
 			Hasher:        hasher,
 			CatalogStore:  db,
