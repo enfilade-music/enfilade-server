@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -37,6 +38,7 @@ func (c *catalogHandler) register(mux *http.ServeMux, wrap func(http.Handler) ht
 	mux.Handle("GET /api/v1/albums", wrap(http.HandlerFunc(c.listAlbums)))
 	mux.Handle("GET /api/v1/albums/{id}", wrap(http.HandlerFunc(c.getAlbum)))
 	mux.Handle("POST /api/v1/albums/{id}/fetch-artwork", wrap(http.HandlerFunc(c.fetchAlbumArtwork)))
+	mux.Handle("POST /api/v1/albums/{id}/artwork", wrap(http.HandlerFunc(c.uploadAlbumArtwork)))
 	mux.Handle("GET /api/v1/tracks", wrap(http.HandlerFunc(c.listTracks)))
 	mux.Handle("GET /api/v1/tracks/{id}", wrap(http.HandlerFunc(c.getTrack)))
 	mux.Handle("PATCH /api/v1/tracks/{id}/overrides", wrap(http.HandlerFunc(c.updateTrackOverrides)))
@@ -192,6 +194,58 @@ func (c *catalogHandler) fetchAlbumArtwork(w http.ResponseWriter, r *http.Reques
 		"artwork_id": artID,
 		"mbid":       matchedMBID,
 		"source":     "coverartarchive",
+	})
+}
+
+func (c *catalogHandler) uploadAlbumArtwork(w http.ResponseWriter, r *http.Request) {
+	if !requireAdmin(w, r) {
+		return
+	}
+	if c.artworkCache == nil {
+		writeInternal(w, r)
+		return
+	}
+	saver, ok := c.store.(artworkSaver)
+	if !ok {
+		writeInternal(w, r)
+		return
+	}
+	albumID := r.PathValue("id")
+	if _, _, err := c.store.GetAlbumDetail(r.Context(), albumID); err != nil {
+		handleCatalogErr(w, r, err)
+		return
+	}
+	const maxUpload = 5 << 20
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxUpload))
+	if err != nil || len(data) == 0 {
+		writeValidation(w, r, "Image body (max 5 MiB) is required.")
+		return
+	}
+	ct := strings.ToLower(strings.TrimSpace(strings.Split(r.Header.Get("Content-Type"), ";")[0]))
+	switch ct {
+	case "image/jpeg", "image/png", "image/webp":
+	default:
+		ct = http.DetectContentType(data)
+		switch ct {
+		case "image/jpeg", "image/png", "image/webp":
+		default:
+			writeValidation(w, r, "Unsupported image type (expected image/jpeg, image/png, or image/webp).")
+			return
+		}
+	}
+	hash, ref, err := c.artworkCache.Put(data, extForArtworkMime(ct))
+	if err != nil {
+		writeInternal(w, r)
+		return
+	}
+	artID, err := saver.SaveAlbumArtwork(r.Context(), albumID, hash, ct, ref, "manual", time.Now().UTC())
+	if err != nil {
+		writeInternal(w, r)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"artwork_id": artID,
+		"source":     "manual",
 	})
 }
 
