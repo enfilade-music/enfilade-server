@@ -371,8 +371,15 @@ func (d *DB) MarkUnseenFilesMissing(ctx context.Context, storageLocationID strin
 func (d *DB) ListArtists(ctx context.Context, cursor string, limit int) (port.Page[domain.Artist], error) {
 	limit = clampLimit(limit)
 	rows, err := d.SQL.QueryContext(ctx,
-		`SELECT id, name, sort_name, created_at, updated_at
-		 FROM artists WHERE (? = '' OR id > ?) ORDER BY id ASC LIMIT ?`,
+		`SELECT a.id, a.name, a.sort_name, a.created_at, a.updated_at
+		 FROM artists a
+		 WHERE (? = '' OR a.id > ?)
+		   AND EXISTS (
+		       SELECT 1 FROM track_artists ta
+		       JOIN music_files mf ON mf.track_id = ta.track_id
+		       WHERE ta.artist_id = a.id AND mf.status = 'active'
+		   )
+		 ORDER BY a.id ASC LIMIT ?`,
 		cursor, cursor, limit+1)
 	if err != nil {
 		return port.Page[domain.Artist]{}, err
@@ -398,11 +405,17 @@ func (d *DB) ListAlbums(ctx context.Context, cursor string, limit int) (port.Pag
 	rows, err := d.SQL.QueryContext(ctx,
 		`SELECT al.id, al.title, al.sort_title, COALESCE(al.album_artist_id,''), COALESCE(ar.name,''), COALESCE(al.original_year,0), al.album_type,
 		        COALESCE((SELECT id FROM artworks aw WHERE aw.owner_type='album' AND aw.owner_id=al.id ORDER BY aw.created_at DESC LIMIT 1), ''),
-		        (SELECT COUNT(1) FROM tracks t JOIN releases r ON t.release_id=r.id WHERE r.album_id=al.id),
+		        (SELECT COUNT(1) FROM tracks t JOIN releases r ON t.release_id=r.id WHERE r.album_id=al.id AND EXISTS (SELECT 1 FROM music_files mf WHERE mf.track_id=t.id AND mf.status='active')),
 		        al.created_at, al.updated_at
 		 FROM albums al
 		 LEFT JOIN artists ar ON ar.id = al.album_artist_id
 		 WHERE (? = '' OR al.id > ?)
+		   AND EXISTS (
+		       SELECT 1 FROM releases r
+		       JOIN tracks t ON t.release_id = r.id
+		       JOIN music_files mf ON mf.track_id = t.id
+		       WHERE r.album_id = al.id AND mf.status = 'active'
+		   )
 		 ORDER BY al.id ASC LIMIT ?`,
 		cursor, cursor, limit+1)
 	if err != nil {
@@ -445,7 +458,11 @@ func (d *DB) GetAlbumDetail(ctx context.Context, albumID string) (domain.Album, 
 	al.UpdatedAt, _ = time.Parse(time.RFC3339Nano, u)
 
 	rows, err := d.SQL.QueryContext(ctx,
-		`SELECT t.id FROM tracks t JOIN releases r ON r.id = t.release_id WHERE r.album_id = ? ORDER BY t.disc_number ASC, t.track_number ASC, t.sort_title ASC`,
+		`SELECT t.id FROM tracks t
+		 JOIN releases r ON r.id = t.release_id
+		 WHERE r.album_id = ?
+		   AND EXISTS (SELECT 1 FROM music_files mf WHERE mf.track_id = t.id AND mf.status = 'active')
+		 ORDER BY t.disc_number ASC, t.track_number ASC, t.sort_title ASC`,
 		albumID)
 	if err != nil {
 		return domain.Album{}, nil, err
@@ -475,7 +492,10 @@ func (d *DB) GetAlbumDetail(ctx context.Context, albumID string) (domain.Album, 
 func (d *DB) ListTracks(ctx context.Context, cursor string, limit int) (port.Page[domain.Track], error) {
 	limit = clampLimit(limit)
 	rows, err := d.SQL.QueryContext(ctx,
-		`SELECT id FROM tracks WHERE (? = '' OR id > ?) ORDER BY id ASC LIMIT ?`,
+		`SELECT t.id FROM tracks t
+		 WHERE (? = '' OR t.id > ?)
+		   AND EXISTS (SELECT 1 FROM music_files mf WHERE mf.track_id = t.id AND mf.status = 'active')
+		 ORDER BY t.id ASC LIMIT ?`,
 		cursor, cursor, limit+1)
 	if err != nil {
 		return port.Page[domain.Track]{}, err
