@@ -594,8 +594,8 @@ func queryLimit(r *http.Request) int {
 	if err != nil || n <= 0 {
 		return 50
 	}
-	if n > 200 {
-		return 200
+	if n > 500 {
+		return 500
 	}
 	return n
 }
