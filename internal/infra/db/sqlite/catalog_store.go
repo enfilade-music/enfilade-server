@@ -403,19 +403,21 @@ func (d *DB) ListArtists(ctx context.Context, cursor string, limit int) (port.Pa
 func (d *DB) ListAlbums(ctx context.Context, cursor string, limit int) (port.Page[domain.Album], error) {
 	limit = clampLimit(limit)
 	rows, err := d.SQL.QueryContext(ctx,
-		`SELECT al.id, al.title, al.sort_title, COALESCE(al.album_artist_id,''), COALESCE(ar.name,''), COALESCE(al.original_year,0), al.album_type,
+		`WITH active_counts AS (
+		     SELECT r.album_id, COUNT(DISTINCT t.id) AS track_count
+		     FROM releases r
+		     JOIN tracks t ON t.release_id = r.id
+		     JOIN music_files mf ON mf.track_id = t.id AND mf.status = 'active'
+		     GROUP BY r.album_id
+		 )
+		 SELECT al.id, al.title, al.sort_title, COALESCE(al.album_artist_id,''), COALESCE(ar.name,''), COALESCE(al.original_year,0), al.album_type,
 		        COALESCE((SELECT id FROM artworks aw WHERE aw.owner_type='album' AND aw.owner_id=al.id ORDER BY aw.created_at DESC LIMIT 1), ''),
-		        (SELECT COUNT(1) FROM tracks t JOIN releases r ON t.release_id=r.id WHERE r.album_id=al.id AND EXISTS (SELECT 1 FROM music_files mf WHERE mf.track_id=t.id AND mf.status='active')),
+		        ac.track_count,
 		        al.created_at, al.updated_at
 		 FROM albums al
+		 JOIN active_counts ac ON ac.album_id = al.id
 		 LEFT JOIN artists ar ON ar.id = al.album_artist_id
 		 WHERE (? = '' OR al.id > ?)
-		   AND EXISTS (
-		       SELECT 1 FROM releases r
-		       JOIN tracks t ON t.release_id = r.id
-		       JOIN music_files mf ON mf.track_id = t.id
-		       WHERE r.album_id = al.id AND mf.status = 'active'
-		   )
 		 ORDER BY al.id ASC LIMIT ?`,
 		cursor, cursor, limit+1)
 	if err != nil {
