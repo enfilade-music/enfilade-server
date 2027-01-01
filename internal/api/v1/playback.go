@@ -24,6 +24,7 @@ type playbackHandler struct {
 	catalog      port.CatalogStore
 	store        port.PlaybackStore
 	authStore    port.AuthStore
+	lastFM       *playback.LastFMClient
 	signer       *playback.StreamTokenSigner
 	transcoder   port.Transcoder
 	openLocal    func(root string) (port.StorageProvider, error)
@@ -44,6 +45,7 @@ func (p *playbackHandler) register(mux *http.ServeMux, wrap func(http.Handler) h
 	mux.Handle("PUT /api/v1/playlists/{id}/items", wrap(http.HandlerFunc(p.replacePlaylistItems)))
 
 	mux.Handle("POST /api/v1/playback/events", wrap(http.HandlerFunc(p.recordEvent)))
+	mux.Handle("POST /api/v1/playback/scrobbles/flush", wrap(http.HandlerFunc(p.flushScrobbles)))
 	mux.Handle("GET /api/v1/playback/history", wrap(http.HandlerFunc(p.listHistory)))
 	mux.Handle("GET /api/v1/playlists/smart/recently-played", wrap(http.HandlerFunc(p.recentlyPlayed)))
 	mux.Handle("GET /api/v1/playlists/smart/most-played", wrap(http.HandlerFunc(p.mostPlayed)))
@@ -52,6 +54,56 @@ func (p *playbackHandler) register(mux *http.ServeMux, wrap func(http.Handler) h
 type smartPlaylistStore interface {
 	ListRecentlyPlayed(ctx context.Context, userID string, limit int) ([]sqlite.SmartPlaylistEntry, error)
 	ListMostPlayed(ctx context.Context, userID string, limit int) ([]sqlite.SmartPlaylistEntry, error)
+}
+
+func (p *playbackHandler) flushScrobbles(w http.ResponseWriter, r *http.Request) {
+	if !requireAdmin(w, r) {
+		return
+	}
+	if p.lastFM == nil {
+		writeProblem(w, r, ProblemDetails{
+			Type:   "https://enfilade.org/errors/disabled",
+			Title:  "Last.fm scrobbling is disabled",
+			Status: http.StatusServiceUnavailable,
+			Detail: "Configure Last.fm API credentials to enable scrobble flushing.",
+			Code:   "FEATURE_DISABLED",
+		})
+		return
+	}
+	qStore, ok := p.store.(playback.ScrobbleQueueStore)
+	if !ok {
+		writeInternal(w, r)
+		return
+	}
+	id, _ := authIdentityFromContext(r.Context())
+	lookup := func(ctx context.Context, trackID string) (playback.TrackMetadata, bool, error) {
+		tr, err := p.catalog.GetTrackDetail(ctx, trackID)
+		if err != nil {
+			return playback.TrackMetadata{}, false, nil
+		}
+		artist := ""
+		if len(tr.ArtistNames) > 0 {
+			artist = tr.ArtistNames[0]
+		}
+		return playback.TrackMetadata{
+			Artist:     artist,
+			Title:      tr.Title,
+			Album:      tr.AlbumTitle,
+			DurationMS: tr.DurationMS,
+		}, true, nil
+	}
+	res, err := playback.FlushPendingScrobbles(r.Context(), qStore, p.lastFM, lookup, id.UserID, time.Now().UTC())
+	if err != nil {
+		writeProblem(w, r, ProblemDetails{
+			Type:   "https://enfilade.org/errors/upstream",
+			Title:  "Last.fm scrobble flush failed",
+			Status: http.StatusBadGateway,
+			Detail: err.Error(),
+			Code:   "LASTFM_ERROR",
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (p *playbackHandler) recentlyPlayed(w http.ResponseWriter, r *http.Request) {

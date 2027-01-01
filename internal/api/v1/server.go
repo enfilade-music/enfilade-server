@@ -38,6 +38,7 @@ type ServerOptions struct {
 	SecretBox     *crypto.Box
 	MusicBrainz   *metadata.MusicBrainzClient
 	PlaybackStore port.PlaybackStore
+	LastFM        *playback.LastFMClient
 	StreamSigner  *playback.StreamTokenSigner
 	Transcoder    port.Transcoder
 	OpenLocal     func(root string) (port.StorageProvider, error)
@@ -75,6 +76,7 @@ func NewHandler(opts ServerOptions) http.Handler {
 			catalog:      opts.CatalogStore,
 			store:        opts.PlaybackStore,
 			authStore:    opts.AuthStore,
+			lastFM:       opts.LastFM,
 			signer:       opts.StreamSigner,
 			transcoder:   opts.Transcoder,
 			openLocal:    opts.OpenLocal,
