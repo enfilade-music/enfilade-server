@@ -215,10 +215,10 @@ func (c *catalogHandler) uploadAlbumArtwork(w http.ResponseWriter, r *http.Reque
 		handleCatalogErr(w, r, err)
 		return
 	}
-	const maxUpload = 5 << 20
+	const maxUpload = 15 << 20
 	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxUpload))
 	if err != nil || len(data) == 0 {
-		writeValidation(w, r, "Image body (max 5 MiB) is required.")
+		writeValidation(w, r, "Image body (max 15 MiB) is required.")
 		return
 	}
 	ct := strings.ToLower(strings.TrimSpace(strings.Split(r.Header.Get("Content-Type"), ";")[0]))
