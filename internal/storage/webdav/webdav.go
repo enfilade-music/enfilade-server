@@ -304,6 +304,9 @@ func (p *Provider) newRequest(ctx context.Context, method, key string, body io.R
 	} else if u.Path == "" {
 		u.Path = "/"
 	}
+	if method == "PROPFIND" && !strings.HasSuffix(u.Path, "/") {
+		u.Path += "/"
+	}
 	req, err := http.NewRequestWithContext(ctx, method, u.String(), body)
 	if err != nil {
 		return nil, err
