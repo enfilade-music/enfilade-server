@@ -1,7 +1,10 @@
 package main
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -26,10 +29,12 @@ func main() {
 	serverURL := flag.String("server", "", "Optional enfilade-server base URL to trigger rescan after import")
 	storageID := flag.String("storage-id", "", "Optional storage location ID to rescan")
 	token := flag.String("token", os.Getenv("ENFILADE_TOKEN"), "Bearer access token for rescan (or ENFILADE_TOKEN env)")
+	user := flag.String("user", os.Getenv("ENFILADE_USER"), "Admin username for login when --token is empty (or ENFILADE_USER env)")
+	password := flag.String("password", os.Getenv("ENFILADE_PASSWORD"), "Admin password for login (or ENFILADE_PASSWORD env; prompted if omitted)")
 	flag.Parse()
 
 	if strings.TrimSpace(*src) == "" || strings.TrimSpace(*dest) == "" {
-		fmt.Fprintln(os.Stderr, "usage: enfilade-import --src <file|dir> --dest <dir|user@host:/path> [--dry-run] [--overwrite] [--server URL --storage-id ID --token TOKEN]")
+		fmt.Fprintln(os.Stderr, "usage: enfilade-import --src <file|dir> --dest <dir|user@host:/path> [--dry-run] [--overwrite] [--server URL --storage-id ID [--token TOKEN | --user USER]]")
 		os.Exit(2)
 	}
 
@@ -98,9 +103,27 @@ func main() {
 	fmt.Printf("Done: %d imported, %d skipped, %d failed.\n", copied, skipped, failed)
 
 	if copied > 0 && strings.TrimSpace(*serverURL) != "" && strings.TrimSpace(*storageID) != "" {
-		if strings.TrimSpace(*token) == "" {
-			fmt.Fprintln(os.Stderr, "WARN: --server and --storage-id set, but no --token / ENFILADE_TOKEN provided; skipping rescan.")
-		} else if err := triggerRescan(ctx, *serverURL, *storageID, *token); err != nil {
+		tok := strings.TrimSpace(*token)
+		if tok == "" && strings.TrimSpace(*user) != "" {
+			pw := *password
+			if pw == "" {
+				var err error
+				pw, err = promptPassword(fmt.Sprintf("Password for %s: ", strings.TrimSpace(*user)))
+				if err != nil {
+					fmt.Fprintf(os.Stderr, "WARN: failed to read password: %v\n", err)
+				}
+			}
+			if pw != "" {
+				var err error
+				tok, err = loginForToken(ctx, *serverURL, strings.TrimSpace(*user), pw)
+				if err != nil {
+					fmt.Fprintf(os.Stderr, "WARN: login failed: %v\n", err)
+				}
+			}
+		}
+		if tok == "" {
+			fmt.Fprintln(os.Stderr, "WARN: --server and --storage-id set, but no --token or --user credentials provided; skipping rescan.")
+		} else if err := triggerRescan(ctx, *serverURL, *storageID, tok); err != nil {
 			fmt.Fprintf(os.Stderr, "WARN: rescan trigger failed: %v\n", err)
 		} else {
 			fmt.Println("Rescan triggered (202 Accepted).")
@@ -191,6 +214,60 @@ func uploadRemote(ctx context.Context, src, host, remoteFile string, overwrite b
 
 func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
+}
+
+func loginForToken(ctx context.Context, baseURL, username, password string) (string, error) {
+	payload, err := json.Marshal(map[string]string{
+		"username":       username,
+		"password":       password,
+		"device_name":    "enfilade-import",
+		"platform":       "cli",
+		"client_name":    "enfilade-import",
+		"client_version": "0.1.0",
+	})
+	if err != nil {
+		return "", err
+	}
+	endpoint := strings.TrimRight(baseURL, "/") + "/api/v1/auth/login"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	httpClient := &http.Client{Timeout: 15 * time.Second}
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", fmt.Errorf("server returned HTTP %d", resp.StatusCode)
+	}
+	var out struct {
+		AccessToken string `json:"access_token"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&out); err != nil {
+		return "", err
+	}
+	if out.AccessToken == "" {
+		return "", fmt.Errorf("empty access_token in login response")
+	}
+	return out.AccessToken, nil
+}
+
+func promptPassword(prompt string) (string, error) {
+	fmt.Fprint(os.Stderr, prompt)
+	// Disable terminal echo on Unix if stdin is a TTY; ignore error when piped.
+	_ = exec.Command("stty", "-echo").Run()
+	defer func() {
+		_ = exec.Command("stty", "echo").Run()
+		fmt.Fprintln(os.Stderr)
+	}()
+	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+	if err != nil && err != io.EOF {
+		return "", err
+	}
+	return strings.TrimRight(line, "\r\n"), nil
 }
 
 func triggerRescan(ctx context.Context, baseURL, storageID, token string) error {
