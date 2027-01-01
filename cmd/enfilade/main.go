@@ -138,6 +138,15 @@ func run() error {
 		mbClient = &metadata.MusicBrainzClient{}
 	}
 
+	var lastFMClient *playback.LastFMClient
+	if cfg.LastFMAPIKey != "" && cfg.LastFMAPISecret != "" && cfg.LastFMSessionKey != "" {
+		lastFMClient = &playback.LastFMClient{
+			APIKey:     cfg.LastFMAPIKey,
+			APISecret:  cfg.LastFMAPISecret,
+			SessionKey: cfg.LastFMSessionKey,
+		}
+	}
+
 	srv := &http.Server{
 		Addr: cfg.ListenAddr,
 		Handler: v1.NewHandler(v1.ServerOptions{
@@ -154,6 +163,7 @@ func run() error {
 			SecretBox:     secretBox,
 			MusicBrainz:   mbClient,
 			PlaybackStore: db,
+			LastFM:        lastFMClient,
 			StreamSigner:  signer,
 			Transcoder:    transcoder,
 			OpenLocal:     openLocal,
